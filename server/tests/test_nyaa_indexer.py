@@ -309,6 +309,38 @@ def test_release_and_title_may_mark_the_season_differently():
     )
 
 
+def test_unmarked_release_is_the_first_season():
+    """
+    A jelöletlen kiadás az első évad.
+
+    A "Clevatess II" 2. évadának címéből az évad-jelölőt elhagyva pont az 1.
+    évad címe marad, így a jelöletlen "[SubsPlease] Clevatess - 04" - ami az
+    1. évad 4. része - a 2. évad 4. részeként jelenne meg.
+    """
+    assert not match_release(
+        "[SubsPlease] Clevatess - 04 (1080p) [59B9B1D0].mkv",
+        {"clevatess ii"},
+        strict=True,
+        season=2,
+    )
+
+    # A 2. évad saját kiadása viszont kell
+    assert match_release(
+        "[SubsPlease] Clevatess S2 - 04 (1080p) [22125AA9].mkv",
+        {"clevatess ii"},
+        strict=True,
+        season=2,
+    )
+
+    # És az 1. évadnál a jelöletlen kiadás a helyes találat
+    assert match_release(
+        "[SubsPlease] Clevatess - 04 (1080p) [59B9B1D0].mkv",
+        {"clevatess"},
+        strict=True,
+        season=1,
+    )
+
+
 def test_a_season_does_not_match_another_season_of_the_same_show():
     """Az évad-jelölő az egyetlen különbség a folytatások között."""
     assert not match_release(

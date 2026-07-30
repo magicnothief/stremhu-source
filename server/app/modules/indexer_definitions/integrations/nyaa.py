@@ -55,6 +55,9 @@ _ENGLISH_TRANSLATED_CATEGORY = "1_2"
 _ANIMATION_GENRE = "Animation"
 _ANIME_COUNTRY = "Japan"
 
+# Az évad-jelölő nélküli kiadás az első évadhoz tartozik.
+_FIRST_SEASON = 1
+
 # A film-kiadások neve tartalmazza ezt a szót ("Youjo Senki Movie - 00").
 _MOVIE_TOKEN = "movie"
 
@@ -805,7 +808,15 @@ class NyaaIndexerDefinition(BaseIndexerDefinition):
                 if release_title == title:
                     return True
 
-                if release_base == _strip_season_markers(title):
+                # Ha a kiadás és a cím csak az évad-jelölőben tér el, akkor a
+                # jelölő az egyetlen megkülönböztetés köztük - így a jelöletlen
+                # kiadás az első évad. A "Clevatess II" 2. évadára ezért nem
+                # illeszkedhet a jelöletlen "[SubsPlease] Clevatess - 04", ami
+                # az 1. évad negyedik része.
+                if release_base == _strip_season_markers(title) and (
+                    release_season == season
+                    or (release_season is None and season == _FIRST_SEASON)
+                ):
                     return True
 
                 # A kiadók a hosszú címeket levágják az alcímnél:
