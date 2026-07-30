@@ -93,7 +93,9 @@ _MAX_TORRENTS = 75
 _MIN_SEEDERS = 1
 
 # Ennyi szónál rövidebb kiadás-címet nem fogadunk el a teljes cím rövidítéseként.
-_MIN_TRUNCATED_TITLE_WORDS = 3
+# Az egyszavas kezdet (pl. "Bleach") a folytatásokra is illene, a kétszavas
+# viszont már elég beszédes ("Mushoku Tensei S3" -> "mushoku tensei").
+_MIN_TRUNCATED_TITLE_WORDS = 2
 
 # A .torrent letöltés újrapróbálása, ha a Nyaa 429-cel válaszol.
 _DOWNLOAD_ATTEMPTS = 3
@@ -110,6 +112,11 @@ _MAX_QUERY_WORDS = 6
 _NYAA_NAMESPACE = "{https://nyaa.si/xmlns/nyaa}"
 
 _NON_ALPHANUMERIC_PATTERN = re.compile(r"[^a-z0-9]+")
+
+# Évadszám felismerése a címben: "s3", "iii", "4th season".
+_SEASON_PREFIX_PATTERN = re.compile(r"^s(\d{1,2})$")
+_ORDINAL_SEASON_PATTERN = re.compile(r"^(\d{1,2})(?:st|nd|rd|th)$")
+_ROMAN_SEASON_NUMBERS = {"ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6}
 _GROUP_PREFIX_PATTERN = re.compile(r"^\s*\[[^\]]*\]\s*")
 _TORRENT_ID_PATTERN = re.compile(r"/(?:download|view)/(\d+)")
 _FILE_EXTENSION_PATTERN = re.compile(r"\.(?:mkv|mp4|avi)$", re.IGNORECASE)
@@ -120,6 +127,12 @@ _FILE_EXTENSION_PATTERN = re.compile(r"\.(?:mkv|mp4|avi)$", re.IGNORECASE)
 _EPISODE_PATTERN = re.compile(
     r"^(?P<title>.+?)\s+-\s+(?P<episode>\d{1,4}(?:\.\d+)?(?:v\d+)?)\s*(?=[\[(]|$)"
 )
+
+# Batch kiadások epizód-tartománya: "(01-12)", "001 ~ 366".
+_RELEASE_RANGE_PATTERN = re.compile(r"\b(\d{1,4})\s*[-~]\s*(\d{1,4})\b")
+
+# Szögletes zárójelben technikai adat áll (felbontás, CRC, feliratnyelvek).
+_BRACKETED_PATTERN = re.compile(r"\[[^\]]*\]")
 
 # A cím vége, ha nincs epizódszám (batch kiadások, filmek):
 # "[SubsPlease] Show (01-12) (1080p) [Batch]" -> "Show"
@@ -226,18 +239,62 @@ def _strip_season_markers(normalized_title: str) -> str:
 
     "sousou no frieren s2" -> "sousou no frieren"
     "mairimashita iruma kun 4th season" -> "mairimashita iruma kun"
+    "mushoku tensei iii isekai ittara honki dasu"
+        -> "mushoku tensei isekai ittara honki dasu"
 
-    A cím eleji tokent sosem dobjuk el, és csak a végéről vágunk, hogy a
-    "bleach sennen kessen hen" ne csupaszodjon "bleach"-re.
+    A jelölő a cím közepén is állhat: ugyanazt az évadot a kiadók "S3"-ként,
+    az AniList "III"-ként írja, és a kettőnek egy alakra kell hoznia. A cím
+    első szavát sosem dobjuk el, hogy a cím ne tűnjön el teljesen.
     """
     tokens = normalized_title.split()
 
-    while len(tokens) > 1 and (
-        tokens[-1] in _SEASON_MARKER_TOKENS or tokens[-1].isdigit()
-    ):
-        tokens.pop()
+    kept = [
+        token
+        for index, token in enumerate(tokens)
+        if index == 0 or not (token in _SEASON_MARKER_TOKENS or token.isdigit())
+    ]
 
-    return " ".join(tokens)
+    return " ".join(kept)
+
+
+def _extract_season_number(normalized_title: str) -> int | None:
+    """
+    Kiolvassa a címben jelölt évadszámot, ha van.
+
+    "mushoku tensei s3" -> 3
+    "mushoku tensei iii isekai ittara honki dasu" -> 3
+    "mairimashita iruma kun 4th season" -> 4
+    "rakudai kenja no gakuin musou" -> None (egyetlen évad, nincs jelölve)
+
+    Erre azért van szükség, mert az évad-jelölő az egyetlen különbség a
+    folytatások között: nélküle a 3. évad kiadása a 2. évadra is illeszkedne.
+    """
+    tokens = normalized_title.split()
+
+    for index, token in enumerate(tokens):
+        # A cím első szava sosem évad-jelölő ("V" mint sorozatcím, stb.).
+        if index == 0:
+            continue
+
+        prefixed = _SEASON_PREFIX_PATTERN.match(token)
+        if prefixed:
+            return int(prefixed.group(1))
+
+        if token in _ROMAN_SEASON_NUMBERS:
+            return _ROMAN_SEASON_NUMBERS[token]
+
+        ordinal = _ORDINAL_SEASON_PATTERN.match(token)
+        if ordinal:
+            return int(ordinal.group(1))
+
+        if (
+            token in ("season", "seasons")
+            and index + 1 < len(tokens)
+            and tokens[index + 1].isdigit()
+        ):
+            return int(tokens[index + 1])
+
+    return None
 
 
 def _search_base(title: str) -> str:
@@ -274,6 +331,43 @@ def _is_anime_meta(meta: dict[str, Any]) -> bool:
     country = meta.get("country") or ""
 
     return _ANIMATION_GENRE in genres and _ANIME_COUNTRY in country
+
+
+def _parse_release_episodes(release_name: str) -> list[int] | None:
+    """
+    Kiolvassa, hogy a kiadás mely epizódokat tartalmazza.
+
+    None-t ad vissza, ha nem állapítható meg (film, special, szokatlan név) -
+    ilyenkor a hívó megtartja a torrentet, mert a hiányzó információ miatt nem
+    dobhatunk el egy esetleg jó találatot.
+
+    "[SubsPlease] Show - 04 (1080p) [ABCD1234].mkv"      -> [4]
+    "[SubsPlease] Show (01-12) (1080p) [Batch]"          -> [1..12]
+    "[Erai-raws] Bleach - 001 ~ 366 [1080p][BATCH]"      -> [1..366]
+    """
+    name = _GROUP_PREFIX_PATTERN.sub("", release_name).strip()
+
+    # A szögletes zárójelek technikai adatot tartalmaznak (felbontás, CRC,
+    # felirat-nyelvek), a bennük lévő számok nem epizódszámok.
+    name = _BRACKETED_PATTERN.sub(" ", name)
+
+    range_match = _RELEASE_RANGE_PATTERN.search(name)
+    if range_match:
+        start = int(range_match.group(1))
+        end = int(range_match.group(2))
+        if start <= end:
+            return list(range(start, end + 1))
+
+    episode_match = _EPISODE_PATTERN.match(name)
+    if not episode_match:
+        return None
+
+    try:
+        # A "04v2" javított kiadás, a "04.5" pedig special - mindkettő a
+        # megelőző epizódhoz tartozik.
+        return [int(float(episode_match.group("episode").split("v")[0]))]
+    except ValueError:
+        return None
 
 
 def _parse_release_title(release_name: str) -> str:
@@ -437,9 +531,11 @@ class NyaaIndexerDefinition(BaseIndexerDefinition):
         series: SeriesInfo | None = None,
     ) -> IndexerDefinitionFindTorrentsResult:
         # Egy IMDb azonosítóhoz több anime is tartozhat (pl. a Bleach alá a
-        # Sennen Kessen-hen is), ezért az évad a gyorsítótár kulcsának is része.
+        # Sennen Kessen-hen is), és a találatokat epizódra is szűrjük, ezért
+        # mindkettő része a gyorsítótár kulcsának.
         season = series.season if series else None
-        cache_key = imdb_id if season is None else f"{imdb_id}:{season}"
+        episode = series.episode if series else None
+        cache_key = imdb_id if series is None else f"{imdb_id}:{season}:{episode}"
 
         cached = self._get_cached(self._search_cache, cache_key)
         if cached is not None:
@@ -477,7 +573,8 @@ class NyaaIndexerDefinition(BaseIndexerDefinition):
                     queries,
                     normalized_titles,
                     base_titles,
-                    strict=season is not None,
+                    season=season,
+                    episode=episode,
                 )
                 for release_group in _RELEASE_GROUPS
             ),
@@ -548,7 +645,8 @@ class NyaaIndexerDefinition(BaseIndexerDefinition):
         queries: list[str],
         normalized_titles: set[str],
         base_titles: list[str],
-        strict: bool = False,
+        season: int | None = None,
+        episode: int | None = None,
     ) -> list[IndexerDefinitionTorrent]:
         """
         Végigmegy a címváltozatokon, és az első találatot adó kérésnél megáll.
@@ -565,7 +663,7 @@ class NyaaIndexerDefinition(BaseIndexerDefinition):
             for release_name, torrent in releases:
                 release_title = _normalize(_parse_release_title(release_name))
                 if not self._matches(
-                    release_title, normalized_titles, base_titles, strict
+                    release_title, normalized_titles, base_titles, season
                 ):
                     self.logger.debug(
                         "A(z) '%s' kiadás nem illeszkedik a keresett animére.",
@@ -578,6 +676,17 @@ class NyaaIndexerDefinition(BaseIndexerDefinition):
                 # letöltöttük hozzájuk a .torrent fájlt.
                 if torrent.seeders < _MIN_SEEDERS:
                     continue
+
+                # A TorrentSourceProvider minden visszaadott torrenthez letölt
+                # egy .torrent fájlt, mielőtt bármit meg lehetne jeleníteni.
+                # Egy futó sorozatnál a találatok nagy része más epizód, ezek
+                # letöltése csak késlelteti a listát (és a Nyaa rate limitjét
+                # is ez meríti ki). Csak akkor dobunk el egy kiadást, ha
+                # biztosan más epizódot tartalmaz.
+                if episode is not None:
+                    release_episodes = _parse_release_episodes(release_name)
+                    if release_episodes is not None and episode not in release_episodes:
+                        continue
 
                 torrents.append(torrent)
 
@@ -648,21 +757,27 @@ class NyaaIndexerDefinition(BaseIndexerDefinition):
         release_title: str,
         normalized_titles: set[str],
         base_titles: list[str],
-        strict: bool = False,
+        season: int | None = None,
     ) -> bool:
         """
         Eldönti, hogy a kiadás a keresett animéhez tartozik-e.
 
-        Ha ismerjük a kért évadot (strict), akkor a címnek pontosan egyeznie
-        kell valamelyik ismert címmel - eltérés csak az évad-jelölőkben lehet
-        ("Sousou no Frieren S2" = "Sousou no Frieren"). Enélkül a "Bleach"
-        keresés a "Bleach: Sennen Kessen-hen" kiadásait is elfogadná, és a
-        felhasználó a folytatás epizódját kapná meg az eredeti sorozat helyett.
+        Ha ismerjük a kért évadot, akkor a kiadás nevében jelölt évadnak is
+        egyeznie kell, a címnek pedig meg kell felelnie valamelyik ismert
+        címnek - eltérés csak az évad-jelölőkben és a levágott alcímben lehet.
+        Enélkül a "Bleach" keresés a "Bleach: Sennen Kessen-hen" kiadásait is
+        elfogadná, és a felhasználó a folytatás epizódját kapná meg.
         """
         if not release_title:
             return False
 
-        if strict:
+        if season is not None:
+            # Az évad-jelölő az egyetlen különbség a folytatások között, ezért
+            # ha a kiadás neve megnevez egy évadot, annak egyeznie kell.
+            release_season = _extract_season_number(release_title)
+            if release_season is not None and release_season != season:
+                return False
+
             release_base = _strip_season_markers(release_title)
 
             for title in normalized_titles:
@@ -679,12 +794,15 @@ class NyaaIndexerDefinition(BaseIndexerDefinition):
                 # Csak rövidítést fogadunk el (a kiadás neve a cím eleje), a
                 # fordítottját nem: a "Bleach: Sennen Kessen-hen" kiadása így
                 # sem illeszkedik a "Bleach"-re. A hosszúsági feltétel amiatt
-                # kell, mert az egy-két szavas kezdet jellemzően a franchise
-                # gyökere, ami a folytatásokra is illene.
-                if len(
-                    release_title.split()
-                ) >= _MIN_TRUNCATED_TITLE_WORDS and title.startswith(
-                    f"{release_title} "
+                # kell, mert az egyszavas kezdet a folytatásokra is illene.
+                #
+                # Az évad-jelölő nélküli alakot is nézzük, mert a kiadó és az
+                # AniList másképp jelöli ugyanazt az évadot:
+                # "Mushoku Tensei S3" és "Mushoku Tensei III: Isekai...".
+                title_base = _strip_season_markers(title)
+                if len(release_base.split()) >= _MIN_TRUNCATED_TITLE_WORDS and (
+                    title.startswith(f"{release_title} ")
+                    or title_base.startswith(f"{release_base} ")
                 ):
                     return True
 

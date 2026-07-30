@@ -8,6 +8,7 @@ from app.modules.indexer_definitions.integrations.nyaa import (
     _AnimeEntry,
     _is_anime_meta,
     _normalize,
+    _parse_release_episodes,
     _parse_release_title,
 )
 from app.modules.indexer_definitions.schemas.internal import IndexerDefinitionTorrent
@@ -111,6 +112,70 @@ def test_query_loop_continues_while_there_is_no_match():
     assert queried == ["sousou no frieren", "frieren"]
 
 
+def test_release_episodes_are_parsed_for_filtering():
+    assert _parse_release_episodes(FRIEREN_EPISODE_1) == [1]
+    assert _parse_release_episodes(
+        "[Erai-raws] Show - 04 [1080p CR WEB-DL AVC AAC][MultiSub][ABCD1234]"
+    ) == [4]
+    # Javított kiadás és special a megelőző epizódhoz tartozik
+    assert _parse_release_episodes("[SubsPlease] Show - 09v2 (1080p) [A].mkv") == [9]
+
+    # Batch kiadások tartománya
+    assert _parse_release_episodes(FRIEREN_BATCH) == list(range(1, 11))
+    assert _parse_release_episodes(
+        "[Erai-raws] Bleach - 001 ~ 366 [1080p][MultiSub] [BATCH]"
+    ) == list(range(1, 367))
+
+    # Ha nem állapítható meg, None - a hívó ilyenkor megtartja a torrentet
+    assert _parse_release_episodes("[SubsPlease] Some Movie (1080p) [A].mkv") is None
+
+
+def test_releases_for_other_episodes_are_not_returned():
+    """
+    Minden visszaadott torrenthez letöltődik egy .torrent fájl, mielőtt a
+    lejátszási lista megjelenne - a más epizódokhoz tartozók csak lassítanak.
+    """
+    definition = create_definition(
+        [
+            create_release(FRIEREN_EPISODE_1, "1", 5),
+            create_release(FRIEREN_EPISODE_2, "2", 5),
+            create_release(FRIEREN_BATCH, "3", 5),
+        ]
+    )
+
+    torrents = asyncio.run(
+        definition._search_release_group(
+            "SubsPlease",
+            ["sousou no frieren"],
+            FRIEREN_TITLES,
+            FRIEREN_BASE_TITLES,
+            episode=2,
+        )
+    )
+
+    # A 2. rész kiadása és az azt tartalmazó batch marad
+    assert sorted(torrent.torrent_id for torrent in torrents) == ["2", "3"]
+
+
+def test_unknown_episode_releases_are_kept():
+    """Amit nem tudunk beazonosítani, azt nem dobjuk el."""
+    definition = create_definition(
+        [create_release("[SubsPlease] Some Movie (1080p) [A].mkv", "1", 5)]
+    )
+
+    torrents = asyncio.run(
+        definition._search_release_group(
+            "SubsPlease",
+            ["some movie"],
+            {"some movie"},
+            ["some movie"],
+            episode=3,
+        )
+    )
+
+    assert [torrent.torrent_id for torrent in torrents] == ["1"]
+
+
 def test_only_japanese_animation_counts_as_anime():
     assert _is_anime_meta({"genres": ["Animation", "Action"], "country": "Japan"})
 
@@ -130,11 +195,13 @@ BLEACH_TYBW_RELEASE = (
 )
 
 
-def match_release(release_name: str, titles: set[str], strict: bool):
+def match_release(release_name: str, titles: set[str], strict: bool, season: int = 1):
     definition = NyaaIndexerDefinition()
     release_title = _normalize(_parse_release_title(release_name))
 
-    return definition._matches(release_title, titles, sorted(titles), strict=strict)
+    return definition._matches(
+        release_title, titles, sorted(titles), season if strict else None
+    )
 
 
 def test_sequel_is_not_served_for_the_original_series():
@@ -187,17 +254,65 @@ def test_franchise_root_does_not_match_a_sequel_title():
     )
 
 
+MUSHOKU_SEASON_3_TITLES = {"mushoku tensei iii isekai ittara honki dasu"}
+MUSHOKU_SEASON_2_TITLES = {"mushoku tensei ii isekai ittara honki dasu"}
+MUSHOKU_SUBSPLEASE_S3 = "[SubsPlease] Mushoku Tensei S3 - 05 (1080p) [A].mkv"
+
+
+def test_release_and_title_may_mark_the_season_differently():
+    """
+    A kiadó "S3"-at ír, az AniList "III"-at - ugyanaz az évad.
+
+    Enélkül a SubsPlease kiadásai eltűnnek, és csak az Erai-raws marad.
+    """
+    assert match_release(
+        MUSHOKU_SUBSPLEASE_S3, MUSHOKU_SEASON_3_TITLES, strict=True, season=3
+    )
+    assert match_release(
+        "[Erai-raws] Mushoku Tensei III - Isekai Ittara Honki Dasu - 05 [1080p]",
+        MUSHOKU_SEASON_3_TITLES,
+        strict=True,
+        season=3,
+    )
+
+
+def test_a_season_does_not_match_another_season_of_the_same_show():
+    """Az évad-jelölő az egyetlen különbség a folytatások között."""
+    assert not match_release(
+        MUSHOKU_SUBSPLEASE_S3, MUSHOKU_SEASON_2_TITLES, strict=True, season=2
+    )
+    assert not match_release(
+        "[SubsPlease] Mushoku Tensei S2 - 05 (1080p) [A].mkv",
+        MUSHOKU_SEASON_3_TITLES,
+        strict=True,
+        season=3,
+    )
+
+
 def test_season_marker_still_matches_in_strict_mode():
-    """Az évad-jelölő nem tehet különbséget: "Frieren S2" = "Frieren"."""
+    """
+    Az évad-jelölő nem tehet különbséget a cím és a kiadás neve között.
+
+    A kért évaddal viszont egyeznie kell: a "Frieren S2" a 2. évadhoz tartozik,
+    az elsőhöz nem.
+    """
     assert match_release(
         "[SubsPlease] Sousou no Frieren S2 - 10 (1080p) [A].mkv",
         {"sousou no frieren"},
         strict=True,
+        season=2,
+    )
+    assert not match_release(
+        "[SubsPlease] Sousou no Frieren S2 - 10 (1080p) [A].mkv",
+        {"sousou no frieren"},
+        strict=True,
+        season=1,
     )
     assert match_release(
         "[Erai-raws] Mairimashita Iruma-kun 4th Season - 17 [1080p][MultiSub]",
         {"mairimashita iruma kun"},
         strict=True,
+        season=4,
     )
 
 
