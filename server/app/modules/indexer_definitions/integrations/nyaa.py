@@ -92,6 +92,9 @@ _MAX_TORRENTS = 75
 # Ennyi seeder alatt a torrentet elhagyjuk (a 0 seederes nem játszható le).
 _MIN_SEEDERS = 1
 
+# Ennyi szónál rövidebb kiadás-címet nem fogadunk el a teljes cím rövidítéseként.
+_MIN_TRUNCATED_TITLE_WORDS = 3
+
 # A .torrent letöltés újrapróbálása, ha a Nyaa 429-cel válaszol.
 _DOWNLOAD_ATTEMPTS = 3
 _RETRY_BACKOFF_SECONDS = 1.5
@@ -662,10 +665,29 @@ class NyaaIndexerDefinition(BaseIndexerDefinition):
         if strict:
             release_base = _strip_season_markers(release_title)
 
-            return any(
-                release_title == title or release_base == _strip_season_markers(title)
-                for title in normalized_titles
-            )
+            for title in normalized_titles:
+                if release_title == title:
+                    return True
+
+                if release_base == _strip_season_markers(title):
+                    return True
+
+                # A kiadók a hosszú címeket levágják az alcímnél:
+                # "Rakudai Kenja no Gakuin Musou: Nidome no Tensei, S-Rank..."
+                # kiadása "[SubsPlease] Rakudai Kenja no Gakuin Musou - 06".
+                #
+                # Csak rövidítést fogadunk el (a kiadás neve a cím eleje), a
+                # fordítottját nem: a "Bleach: Sennen Kessen-hen" kiadása így
+                # sem illeszkedik a "Bleach"-re. A hosszúsági feltétel amiatt
+                # kell, mert az egy-két szavas kezdet jellemzően a franchise
+                # gyökere, ami a folytatásokra is illene.
+                if (
+                    len(release_title.split()) >= _MIN_TRUNCATED_TITLE_WORDS
+                    and title.startswith(f"{release_title} ")
+                ):
+                    return True
+
+            return False
 
         for title in normalized_titles:
             if release_title == title:

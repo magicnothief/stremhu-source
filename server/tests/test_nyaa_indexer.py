@@ -154,6 +154,40 @@ def test_sequel_is_not_served_for_the_original_series():
     )
 
 
+RAKUDAI_TITLE = (
+    "rakudai kenja no gakuin musou nidome no tensei "
+    "s rank cheat majutsushi bouken roku"
+)
+
+
+def test_shortened_release_name_matches_the_full_title():
+    """
+    A kiadók a hosszú címeket levágják az alcímnél.
+
+    "[SubsPlease] Rakudai Kenja no Gakuin Musou - 06" a fenti teljes címhez
+    tartozik - enélkül az ilyen animékhez egyetlen találat sem jönne vissza.
+    """
+    assert match_release(
+        "[SubsPlease] Rakudai Kenja no Gakuin Musou - 06 (1080p) [A].mkv",
+        {RAKUDAI_TITLE},
+        strict=True,
+    )
+
+
+def test_franchise_root_does_not_match_a_sequel_title():
+    """A rövidítés csak lefelé mehet, és nem lehet egy-két szavas gyökér."""
+    # A folytatás kiadása nem illeszkedik az alapsorozat címére
+    assert not match_release(BLEACH_TYBW_RELEASE, {"bleach"}, strict=True)
+
+    # És az alapsorozaté sem a folytatás címére: a "Bleach" túl rövid ahhoz,
+    # hogy a "Bleach: Sennen Kessen-hen" rövidítésének tekintsük
+    assert not match_release(
+        "[Erai-raws] Bleach - 001 ~ 366 [1080p][MultiSub] [BATCH]",
+        {"bleach sennen kessen hen"},
+        strict=True,
+    )
+
+
 def test_season_marker_still_matches_in_strict_mode():
     """Az évad-jelölő nem tehet különbséget: "Frieren S2" = "Frieren"."""
     assert match_release(
