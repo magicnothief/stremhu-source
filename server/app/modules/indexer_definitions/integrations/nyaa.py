@@ -681,9 +681,10 @@ class NyaaIndexerDefinition(BaseIndexerDefinition):
                 # sem illeszkedik a "Bleach"-re. A hosszúsági feltétel amiatt
                 # kell, mert az egy-két szavas kezdet jellemzően a franchise
                 # gyökere, ami a folytatásokra is illene.
-                if (
-                    len(release_title.split()) >= _MIN_TRUNCATED_TITLE_WORDS
-                    and title.startswith(f"{release_title} ")
+                if len(
+                    release_title.split()
+                ) >= _MIN_TRUNCATED_TITLE_WORDS and title.startswith(
+                    f"{release_title} "
                 ):
                     return True
 

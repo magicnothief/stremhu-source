@@ -155,8 +155,7 @@ def test_sequel_is_not_served_for_the_original_series():
 
 
 RAKUDAI_TITLE = (
-    "rakudai kenja no gakuin musou nidome no tensei "
-    "s rank cheat majutsushi bouken roku"
+    "rakudai kenja no gakuin musou nidome no tensei s rank cheat majutsushi bouken roku"
 )
 
 

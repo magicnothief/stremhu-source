@@ -65,6 +65,14 @@
     'x264',
   ])
 # ---
+# name: test_stream_attributes_resolution[anime_crc_hash_looks_like_episode_range_[SubsPlease] Tai-Ari deshita. Ojousama wa Kakutou Game nante Shinai - 04 (480p) [E31E5652].mkv]
+  list([
+    '480p',
+    'eng',
+    'sdr',
+    'theatrical',
+  ])
+# ---
 # name: test_stream_attributes_resolution[anime_erai_raws_episode_with_hyphens_in_title_[Erai-raws] Mushoku Tensei III - Isekai Ittara Honki Dasu - 04 [1080p CR WEB-DL AVC AAC][MultiSub][63594405].mkv]
   list([
     '1080p',

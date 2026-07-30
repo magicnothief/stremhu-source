@@ -80,8 +80,16 @@ class SeriesParser:
         re.IGNORECASE,
     )
 
+    # Az anime kiadások nevének végén CRC32 ellenőrzőösszeg áll, pl.
+    # "[SubsPlease] Show - 04 (1080p) [E31E5652].mkv". Az "E31E5652" alakot az
+    # epizód-minta "e31"-től "e5652"-ig tartó tartománynak olvassa, így a kiadás
+    # a 4. rész helyett a 31-131. részekre illeszkedne - vagyis eltűnne a
+    # listából. A nyolc hexadecimális jegy egyértelműen ellenőrzőösszeg.
+    PATTERN_CRC_HASH = re.compile(r"\[[0-9a-f]{8}\]", re.IGNORECASE)
+
     def __init__(self, name: str):
-        self.name_lower = clean_torrent_name(name).lower()
+        cleaned = self.PATTERN_CRC_HASH.sub(" ", name)
+        self.name_lower = clean_torrent_name(cleaned).lower()
 
     @staticmethod
     def _expand_range(start: str, end: str | None) -> list[int]:
