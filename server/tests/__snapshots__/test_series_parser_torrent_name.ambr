@@ -208,6 +208,16 @@
     'torrent_name': 'Muneca.Brava.Complete.TVrip_DTVRip.Hun',
   })
 # ---
+# name: test_series_parser_torrent_name[miniseries_with_part_numbering]
+  dict({
+    'episodes': list([
+      5,
+    ]),
+    'seasons': list([
+    ]),
+    'torrent_name': 'Band.of.Brothers.Part.5.1080p.BluRay.x264.HUN-GROUP',
+  })
+# ---
 # name: test_series_parser_torrent_name[series_big_bang_theory]
   dict({
     'episodes': list([
@@ -282,6 +292,16 @@
       4,
     ]),
     'torrent_name': 'Miraculous S01-S04 (WEB-DL_1280x720)',
+  })
+# ---
+# name: test_series_parser_torrent_name[series_pack_with_bit_depth]
+  dict({
+    'episodes': list([
+    ]),
+    'seasons': list([
+      1,
+    ]),
+    'torrent_name': 'Some.Show.S01.1080p.BluRay.10bit.x265-GROUP',
   })
 # ---
 # name: test_series_parser_torrent_name[series_the_boys]

@@ -22,8 +22,10 @@ class SeriesParser:
         re.IGNORECASE,
     )
     # Batch kiadások epizód-tartománya: "01 ~ 12", "001-366", "(01-24)".
-    # Legfeljebb 3 jegyű számokra illesztünk, így az évszámok kimaradnak.
-    PATTERN_EPISODE_RANGE = re.compile(r"\b(\d{1,3})\s*[-~]\s*(\d{1,3})\b")
+    # Legfeljebb 3 jegyű számokra illesztünk, így az évszámok kimaradnak, a
+    # bevezető (?<![\d-]) pedig a dátumokat zárja ki: a "2024-05-13" második
+    # fele különben 5-13. epizódnak látszana.
+    PATTERN_EPISODE_RANGE = re.compile(r"(?<![\d-])\b(\d{1,3})\s*[-~]\s*(\d{1,3})\b")
     PATTERN_FALLBACK_EPISODE = re.compile(
         r"\b(?:e|ep|episode[ ._-]?)(\d{1,4})(?:(?:[ ._-]?-?[ ._-]?e)(\d{1,4}))?\b|\b(\d{1,4})\.?\s*(?:rész|resz)(?:[ ._-]?-[ ._-]?(\d{1,4})\.?\s*(?:rész|resz)?)?\b",
         re.IGNORECASE,
@@ -34,8 +36,15 @@ class SeriesParser:
     # StreamFileResolver a teljes dobozos kiadásból a legnagyobb fájlt adja
     # vissza - miközben a csomag fájljai között ott van a tényleges epizód.
     PATTERN_PACK_LABEL = re.compile(
-        r"\b(?:box[ ._-]?set|set|vol|volume|disc|disk|cd|collection|part)"
-        r"[ ._-]*\d{1,3}\b",
+        r"\b(?:box[ ._-]?set|set|vol|volume|disc|disk|cd|collection)[ ._-]*\d{1,3}\b",
+        re.IGNORECASE,
+    )
+
+    # A "Part 2" csak akkor a kiadvány sorszáma, ha az évadot már ismerjük
+    # ("Show S01 Part 2" = az évad második fele). Évad nélkül viszont epizód:
+    # a "Band of Brothers Part 5" az 5. rész, és nem dobhatjuk el a számot.
+    PATTERN_SEASON_PART_LABEL = re.compile(
+        r"\bpart[ ._-]*\d{1,3}\b",
         re.IGNORECASE,
     )
 
@@ -55,11 +64,16 @@ class SeriesParser:
     # StreamFileResolver a csomag legnagyobb fájlját adná vissza minden
     # epizód-kérésre. Az epizódszám ezért is maximum 3 jegyű.
     PATTERN_ORDINAL_SEASON_EPISODE = re.compile(
-        r"\b(\d{1,2})(?:st|nd|rd|th)\s+seasons?\s+(\d{1,3})(?![\d-])",
+        r"\b(\d{1,2})(?:st|nd|rd|th)\s+seasons?\s+(\d{1,3})(?:v\d+)?(?![\w-])",
         re.IGNORECASE,
     )
+    # A lezáró (?![\w-]) miatt az epizódszámot csak akkor fogadjuk el, ha nem
+    # tapad hozzá további szöveg: a "S01 10bit" évadcsomagból különben 10. rész
+    # lenne, és a resolver a csomag legnagyobb fájlját adná vissza.
+    # A "v2" a javított újrakiadás jelölése ("S2 - 01v2"), ezért az epizódszám
+    # után megengedett - minden más rátapadó szöveg viszont kizáró ok.
     PATTERN_SEASON_EPISODE_PAIR = re.compile(
-        r"\bs(?:eason)?\s*(\d{1,2})\s+(\d{1,3})(?![\d-])",
+        r"\bs(?:eason)?\s*(\d{1,2})\s+(\d{1,3})(?:v\d+)?(?![\w-])",
         re.IGNORECASE,
     )
 
@@ -145,10 +159,12 @@ class SeriesParser:
             return s, e
 
         # 2. Évadok keresése (pl. "Season 1", "S01-S03")
-        s, _ = self._extract_seasons(self.name_lower)
+        s, without_seasons = self._extract_seasons(self.name_lower)
 
-        # 3. Kifejezett epizódok keresése (pl. "E01", "Episode 5")
-        e, cleaned = self._extract_episodes(self.name_lower)
+        # 3. Kifejezett epizódok keresése (pl. "E01", "Episode 5") - már az
+        # évad nélküli szövegen, különben az évad-tartomány ("1-10. évad")
+        # epizód-tartománynak látszana.
+        e, cleaned = self._extract_episodes(without_seasons)
 
         # Ha bármelyik konkrét (évad vagy epizód) megvan, visszatérünk
         if s or e:
@@ -156,7 +172,7 @@ class SeriesParser:
 
         # 4. Standalone fallback (tisztán számok, pl. "05")
         return self._extract_standalone_episode(
-            cleaned, context_seasons, absolute_numbering
+            cleaned, context_seasons, absolute_numbering, s
         )
 
     def _match_exact_sxx_exx(self) -> tuple[list[int], list[int]]:
@@ -250,15 +266,30 @@ class SeriesParser:
         text: str,
         current_seasons: list[int] | None,
         absolute_numbering: bool = False,
+        detected_seasons: list[int] | None = None,
     ) -> tuple[list[int], list[int]]:
         episodes: list[int] = []
         seasons = list(current_seasons) if current_seasons is not None else []
+        # A "Part N" értelmezéséhez az is számít, hogy a névben volt-e évad.
+        seasons_known = bool(seasons) or bool(detected_seasons)
 
         file_part = text.split("/")[-1]
         file_name_only = re.sub(r"\.[^.]+$", "", file_part)
 
-        cleaned_file_part = self.PATTERN_CLEAN_RESOLUTIONS.sub("", file_name_only)
+        cleaned_file_part = file_name_only
+        if not absolute_numbering:
+            # Folyamatos számozásnál a 480. vagy 720. rész valódi epizódszám,
+            # nem felbontás - a csomag neve már elárulta, hogy melyikről van szó.
+            cleaned_file_part = self.PATTERN_CLEAN_RESOLUTIONS.sub(
+                "", cleaned_file_part
+            )
+
         cleaned_file_part = self.PATTERN_PACK_LABEL.sub(" ", cleaned_file_part)
+
+        if seasons_known:
+            cleaned_file_part = self.PATTERN_SEASON_PART_LABEL.sub(
+                " ", cleaned_file_part
+            )
         alone_eps = self.PATTERN_ALONE_EPISODE.findall(cleaned_file_part)
 
         if alone_eps:

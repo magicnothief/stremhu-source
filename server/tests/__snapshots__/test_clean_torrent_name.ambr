@@ -59,6 +59,12 @@
     'original_name': 'Muneca.Brava.Complete.TVrip_DTVRip.Hun',
   })
 # ---
+# name: test_clean_torrent_name[miniseries_with_part_numbering]
+  dict({
+    'cleaned_name': 'Band of Brothers Part 5 GROUP',
+    'original_name': 'Band.of.Brothers.Part.5.1080p.BluRay.x264.HUN-GROUP',
+  })
+# ---
 # name: test_clean_torrent_name[movie_superman]
   dict({
     'cleaned_name': 'Superman 2025 TRiNiTY',
@@ -93,6 +99,12 @@
   dict({
     'cleaned_name': 'Miraculous S01-S04',
     'original_name': 'Miraculous S01-S04 (WEB-DL_1280x720)',
+  })
+# ---
+# name: test_clean_torrent_name[series_pack_with_bit_depth]
+  dict({
+    'cleaned_name': 'Some Show S01 10bit GROUP',
+    'original_name': 'Some.Show.S01.1080p.BluRay.10bit.x265-GROUP',
   })
 # ---
 # name: test_clean_torrent_name[series_the_boys]
