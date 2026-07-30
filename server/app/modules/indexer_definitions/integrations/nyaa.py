@@ -55,6 +55,9 @@ _ENGLISH_TRANSLATED_CATEGORY = "1_2"
 _ANIMATION_GENRE = "Animation"
 _ANIME_COUNTRY = "Japan"
 
+# A film-kiadások neve tartalmazza ezt a szót ("Youjo Senki Movie - 00").
+_MOVIE_TOKEN = "movie"
+
 # A Cinemeta-t sorozatként és filmként is megkérdezzük.
 _CINEMETA_MEDIA_TYPE_COUNT = 2
 
@@ -348,8 +351,11 @@ def _parse_release_episodes(release_name: str) -> list[int] | None:
     name = _GROUP_PREFIX_PATTERN.sub("", release_name).strip()
 
     # A szögletes zárójelek technikai adatot tartalmaznak (felbontás, CRC,
-    # felirat-nyelvek), a bennük lévő számok nem epizódszámok.
+    # felirat-nyelvek), a bennük lévő számok nem epizódszámok. A kiterjesztést
+    # is levágjuk, különben az Erai-raws "Show - 04 [...].mkv" alakjában az
+    # epizódszám után még szöveg állna, és felismerhetetlen maradna.
     name = _BRACKETED_PATTERN.sub(" ", name)
+    name = _FILE_EXTENSION_PATTERN.sub("", name.strip())
 
     range_match = _RELEASE_RANGE_PATTERN.search(name)
     if range_match:
@@ -575,6 +581,7 @@ class NyaaIndexerDefinition(BaseIndexerDefinition):
                     base_titles,
                     season=season,
                     episode=episode,
+                    is_movie=series is None,
                 )
                 for release_group in _RELEASE_GROUPS
             ),
@@ -647,6 +654,7 @@ class NyaaIndexerDefinition(BaseIndexerDefinition):
         base_titles: list[str],
         season: int | None = None,
         episode: int | None = None,
+        is_movie: bool = False,
     ) -> list[IndexerDefinitionTorrent]:
         """
         Végigmegy a címváltozatokon, és az első találatot adó kérésnél megáll.
@@ -683,10 +691,23 @@ class NyaaIndexerDefinition(BaseIndexerDefinition):
                 # letöltése csak késlelteti a listát (és a Nyaa rate limitjét
                 # is ez meríti ki). Csak akkor dobunk el egy kiadást, ha
                 # biztosan más epizódot tartalmaz.
+                release_episodes = _parse_release_episodes(release_name)
+
                 if episode is not None:
-                    release_episodes = _parse_release_episodes(release_name)
                     if release_episodes is not None and episode not in release_episodes:
                         continue
+                elif (
+                    is_movie
+                    and release_episodes is not None
+                    and _MOVIE_TOKEN not in release_title.split()
+                ):
+                    # A "Youjo Senki Movie" alapcíme a "Youjo Senki II - 04"
+                    # sorozat-kiadásra is illeszkedik, és filmnél a resolver a
+                    # legnagyobb fájlt adja vissza - a felhasználó tehát a film
+                    # helyett egy sorozat-részt kapna. A számozott kiadás ezért
+                    # csak akkor lehet a keresett film, ha a neve is azt mondja
+                    # (az Erai-raws "Youjo Senki Movie - 00" alakot használ).
+                    continue
 
                 torrents.append(torrent)
 

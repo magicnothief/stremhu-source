@@ -157,6 +157,39 @@ def test_releases_for_other_episodes_are_not_returned():
     assert sorted(torrent.torrent_id for torrent in torrents) == ["2", "3"]
 
 
+def test_series_episodes_are_not_offered_for_a_movie():
+    """
+    Film kérésnél a resolver a legnagyobb fájlt adja vissza.
+
+    A "Youjo Senki Movie" alapcíme illeszkedik a sorozat kiadásaira is, így a
+    felhasználó a film helyett egy sorozat-részt kapna.
+    """
+    definition = create_definition(
+        [
+            create_release("[Erai-raws] Youjo Senki II - 04 [1080p][MultiSub]", "1", 5),
+            create_release(
+                "[Erai-raws] Youjo Senki Movie - 00 [1080p][MultiSub].mkv", "2", 5
+            ),
+            create_release(
+                "[Erai-raws] Youjo Senki - Sabaku no Pasta [1080p][MultiSub]", "3", 5
+            ),
+        ]
+    )
+
+    torrents = asyncio.run(
+        definition._search_release_group(
+            "Erai-raws",
+            ["youjo senki"],
+            {"youjo senki movie"},
+            ["youjo senki"],
+            is_movie=True,
+        )
+    )
+
+    # A számozott sorozat-rész kiesik, a film és a special marad
+    assert sorted(torrent.torrent_id for torrent in torrents) == ["2", "3"]
+
+
 def test_unknown_episode_releases_are_kept():
     """Amit nem tudunk beazonosítani, azt nem dobjuk el."""
     definition = create_definition(
