@@ -29,6 +29,16 @@ class SeriesParser:
         re.IGNORECASE,
     )
 
+    # Csomag-jelölők: az utánuk álló szám a kiadvány sorszáma, nem epizódszám.
+    # A "Bleach: Set 1" magányos "1"-e enélkül az 1. epizódnak látszik, és a
+    # StreamFileResolver a teljes dobozos kiadásból a legnagyobb fájlt adja
+    # vissza - miközben a csomag fájljai között ott van a tényleges epizód.
+    PATTERN_PACK_LABEL = re.compile(
+        r"\b(?:box[ ._-]?set|set|vol|volume|disc|disk|cd|collection|part)"
+        r"[ ._-]*\d{1,3}\b",
+        re.IGNORECASE,
+    )
+
     # Cleaners for standalone episode extraction
     PATTERN_CLEAN_RESOLUTIONS = re.compile(
         r"\b\d{3,4}\s*[xX]\s*\d{3,4}\b|(1080|720|2160|480|576|540|20\d{2}|19\d{2})",
@@ -240,6 +250,7 @@ class SeriesParser:
         file_name_only = re.sub(r"\.[^.]+$", "", file_part)
 
         cleaned_file_part = self.PATTERN_CLEAN_RESOLUTIONS.sub("", file_name_only)
+        cleaned_file_part = self.PATTERN_PACK_LABEL.sub(" ", cleaned_file_part)
         alone_eps = self.PATTERN_ALONE_EPISODE.findall(cleaned_file_part)
 
         if alone_eps:

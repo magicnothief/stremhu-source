@@ -43,6 +43,28 @@
     'x264',
   ])
 # ---
+# name: test_stream_attributes_resolution[anime_bluray_box_set_Bleach.S01E01.1080p.BluRay.x264.mkv]
+  list([
+    '1080p',
+    'bluray',
+    'eng',
+    'hun',
+    'sdr',
+    'theatrical',
+    'x264',
+  ])
+# ---
+# name: test_stream_attributes_resolution[anime_bluray_box_set_Bleach.S01E14.1080p.BluRay.x264.mkv]
+  list([
+    '1080p',
+    'bluray',
+    'eng',
+    'hun',
+    'sdr',
+    'theatrical',
+    'x264',
+  ])
+# ---
 # name: test_stream_attributes_resolution[anime_erai_raws_episode_with_hyphens_in_title_[Erai-raws] Mushoku Tensei III - Isekai Ittara Honki Dasu - 04 [1080p CR WEB-DL AVC AAC][MultiSub][63594405].mkv]
   list([
     '1080p',
