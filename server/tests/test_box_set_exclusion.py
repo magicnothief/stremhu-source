@@ -15,8 +15,15 @@ KEPT_NAMES = [
     "Some.Show.S01.1080p.WEB-DL.x264-GROUP",
     # Egyedi epizód
     "Some.Show.S01E05.1080p.WEB-DL.x264-GROUP",
-    # A "set" csak szó belsejében szerepel
+    # Magyar kiadások
+    "Sorozat.Cime.S01.1080p.10bit.WEB-DL.HUN-GROUP",
+    "Katicabogar.es.Fekete.Macska.1.evad.720p.WEB-DL.HUN",
+    # A jelölő csak szó belsejében szerepel, vagy nincs utána szám
     "Sunset.on.My.Street.S01E05.1080p.WEB-DL",
+    "Volleyball.Girls.S01E05.1080p.WEB-DL",
+    "Discovery.of.Witches.S01E05.1080p.WEB-DL",
+    "Massive.Volume.S01E05.720p.HDTV",
+    "Toy.Story.Collection.2019.1080p.BluRay",
 ]
 
 
