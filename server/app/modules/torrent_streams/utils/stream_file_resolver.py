@@ -1,11 +1,22 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from app.common.schemas.internal import SeriesInfo
 from app.common.torrent_info import TorrentFileInfo, TorrentInfo
 from app.modules.torrent_streams.utils.resolver_helpers import is_sample_or_trash
 from app.modules.torrent_streams.utils.series_parser import SeriesParser
+
+# Fizikai kiadványok (Blu-ray dobozos szettek, lemezek, kötetek): ezek egy-egy
+# epizód kéréséhez nem használhatók jól, a lemezkép gyakran nem is bontható
+# epizódokra. Az évadcsomagok ("Show S01") viszont maradnak, azokból a
+# StreamFileResolver ki tudja választani a kért részt.
+PATTERN_BOX_SET = re.compile(
+    r"\b(?:box[ ._-]?set|set|vol|volume|disc|disk)[ ._-]*\d{1,3}\b"
+    r"|\bcomplete[ ._-]?collection\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -150,6 +161,12 @@ class StreamFileResolver:
         # Filmek esetén: csak visszaadjuk a legnagyobbat
         if not self.series:
             return self._get_largest_video_file(self.valid_files)
+
+        # A dobozos Blu-ray kiadványokat ("Bleach: Set 1") nem kínáljuk fel
+        # epizód-kérésre: a lemezenkénti felosztás nem az epizódokat követi, és
+        # a tartalom sokszor lemezkép, amiből nem választható ki egy rész.
+        if PATTERN_BOX_SET.search(self.torrent_info.name):
+            return None
 
         # Torrent root feldolgozása (gyökér kontextus) egyszer
         torrent_seasons, torrent_episodes = SeriesParser(self.torrent_info.name).parse()

@@ -43,28 +43,6 @@
     'x264',
   ])
 # ---
-# name: test_stream_attributes_resolution[anime_bluray_box_set_Bleach.S01E01.1080p.BluRay.x264.mkv]
-  list([
-    '1080p',
-    'bluray',
-    'eng',
-    'hun',
-    'sdr',
-    'theatrical',
-    'x264',
-  ])
-# ---
-# name: test_stream_attributes_resolution[anime_bluray_box_set_Bleach.S01E14.1080p.BluRay.x264.mkv]
-  list([
-    '1080p',
-    'bluray',
-    'eng',
-    'hun',
-    'sdr',
-    'theatrical',
-    'x264',
-  ])
-# ---
 # name: test_stream_attributes_resolution[anime_crc_hash_looks_like_episode_range_[SubsPlease] Tai-Ari deshita. Ojousama wa Kakutou Game nante Shinai - 04 (480p) [E31E5652].mkv]
   list([
     '480p',
