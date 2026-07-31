@@ -8,13 +8,21 @@ from app.common.torrent_info import TorrentFileInfo, TorrentInfo
 from app.modules.torrent_streams.utils.resolver_helpers import is_sample_or_trash
 from app.modules.torrent_streams.utils.series_parser import SeriesParser
 
-# Fizikai kiadványok (Blu-ray dobozos szettek, lemezek, kötetek): ezek egy-egy
-# epizód kéréséhez nem használhatók jól, a lemezkép gyakran nem is bontható
-# epizódokra. Az évadcsomagok ("Show S01") viszont maradnak, azokból a
-# StreamFileResolver ki tudja választani a kért részt.
+# Dobozos fizikai kiadvány ("Bleach: Set 1", "BluRay Box Set 10"): lemezenként
+# van felosztva, nem epizódonként, ezért egy epizód kéréséhez nem jó.
+#
+# Két feltételt is megkövetelünk, mert a jelölők önmagukban túl gyakoriak:
+# a "Vol"/"Volume" a féléves Netflix-kiadásoké és az anime BD köteteké
+# ("Stranger Things S04 Vol.1", "Steins;Gate Vol.1-9"), a "Disc" a DVD-rippeké
+# ("Buffy S03 Disc 2"), a "Complete Collection" pedig teljes sorozat-csomagoké
+# ("Friends Complete Collection S01-S10") - ezek mind epizódonkénti fájlokat
+# tartalmaznak, tehát a resolver ki tudja választani belőlük a kért részt.
 PATTERN_BOX_SET = re.compile(
-    r"\b(?:box[ ._-]?set|set|vol|volume|disc|disk)[ ._-]*\d{1,3}\b"
-    r"|\bcomplete[ ._-]?collection\b",
+    r"\b(?:box[ ._-]?set|set)[ ._-]*\d{1,3}\b",
+    re.IGNORECASE,
+)
+PATTERN_PHYSICAL_MEDIA = re.compile(
+    r"\b(?:blu[ ._-]?ray|bdrip|bdrem|dvd(?:rip)?)\b",
     re.IGNORECASE,
 )
 
@@ -162,10 +170,12 @@ class StreamFileResolver:
         if not self.series:
             return self._get_largest_video_file(self.valid_files)
 
-        # A dobozos Blu-ray kiadványokat ("Bleach: Set 1") nem kínáljuk fel
+        # A dobozos Blu-ray/DVD kiadványokat ("Bleach: Set 1") nem kínáljuk fel
         # epizód-kérésre: a lemezenkénti felosztás nem az epizódokat követi, és
         # a tartalom sokszor lemezkép, amiből nem választható ki egy rész.
-        if PATTERN_BOX_SET.search(self.torrent_info.name):
+        if PATTERN_BOX_SET.search(self.torrent_info.name) and (
+            PATTERN_PHYSICAL_MEDIA.search(self.torrent_info.name)
+        ):
             return None
 
         # Torrent root feldolgozása (gyökér kontextus) egyszer

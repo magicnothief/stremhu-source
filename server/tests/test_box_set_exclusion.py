@@ -5,9 +5,7 @@ from tests.helpers import create_torrent_file_info, create_torrent_info
 BOX_SET_NAMES = [
     "Bleach.Set.1.2016.1080p.BluRay.x264.HUN.ENG-GROUP",
     "Bleach - BluRay Box Set 10 [Episodes 252-279] [1080p]",
-    "Some.Show.Vol.2.1080p.BluRay.x264",
-    "Some.Show.Disc.3.1080p.BluRay",
-    "Some.Show.Complete.Collection.1080p.BluRay",
+    "Some.Show.Box.Set.2.DVDRip.XviD-GROUP",
 ]
 
 KEPT_NAMES = [
@@ -24,6 +22,15 @@ KEPT_NAMES = [
     "Discovery.of.Witches.S01E05.1080p.WEB-DL",
     "Massive.Volume.S01E05.720p.HDTV",
     "Toy.Story.Collection.2019.1080p.BluRay",
+    # Epizódonkénti fájlokat tartalmazó, tisztán feloldható kiadások: a
+    # "Vol"/"Disc"/"Complete Collection" önmagában nem dobozos kiadvány
+    "Stranger.Things.S01.Vol.1.1080p.NF.WEB-DL.DDP5.1.H.264",
+    "Love.Death.and.Robots.Vol.3.1080p.NF.WEB-DL.DDP5.1.x264.HUN",
+    "Buffy.the.Vampire.Slayer.S01.Disc.2.DVDRip.XviD-GROUP",
+    "Friends.Complete.Collection.S01.1080p.BluRay.x264-GROUP",
+    "[Coalgirls]_Steins;Gate_Vol.1-9_(1920x1080_Blu-ray_FLAC)",
+    # "Set" fizikai kiadvány jelölése nélkül nem dobozos kiadvány
+    "Some.Show.S01.Set.2.1080p.WEB-DL",
 ]
 
 
