@@ -26,6 +26,7 @@ import xml.etree.ElementTree as ElementTree
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import httpx
 
@@ -46,6 +47,13 @@ _ANIME_LIST_URL = (
     "https://raw.githubusercontent.com/Fribb/anime-lists/master/anime-list-full.json"
 )
 _ANILIST_GRAPHQL_URL = "https://graphql.anilist.co"
+
+# A SubsPlease saját API-ja pontosan megadja, melyik kiadás melyik sorozat
+# hányadik epizódja - és azt is, ha film. Ezt a kiadásnév-elemzés helyett
+# használjuk azokra a kiadásokra, amiket ismer; a többinél marad az elemzés.
+_SUBSPLEASE_API_URL = "https://subsplease.org/api/"
+_SUBSPLEASE_PAGES = 5
+_SUBSPLEASE_TTL_SECONDS = 60 * 60
 _CINEMETA_URL = "https://v3-cinemeta.strem.io/meta/{media_type}/{imdb_id}.json"
 
 # Anime - English-translated
@@ -139,6 +147,9 @@ _RELEASE_RANGE_PATTERN = re.compile(r"\b(\d{1,4})\s*[-~]\s*(\d{1,4})\b")
 
 # Szögletes zárójelben technikai adat áll (felbontás, CRC, feliratnyelvek).
 _BRACKETED_PATTERN = re.compile(r"\[[^\]]*\]")
+
+# A magnet "dn" paraméterében a kiadás pontos fájlneve szerepel.
+_MAGNET_NAME_PATTERN = re.compile(r"[&?]dn=([^&]+)")
 
 # A cím vége, ha nincs epizódszám (batch kiadások, filmek):
 # "[SubsPlease] Show (01-12) (1080p) [Batch]" -> "Show"
@@ -339,6 +350,49 @@ def _is_anime_meta(meta: dict[str, Any]) -> bool:
     return _ANIMATION_GENRE in genres and _ANIME_COUNTRY in country
 
 
+@dataclass(frozen=True)
+class _SubsPleaseRelease:
+    """A SubsPlease saját metaadata egy kiadásról."""
+
+    show: str
+    episodes: list[int]
+    is_movie: bool
+
+
+def _release_name_from_magnet(magnet: str) -> str:
+    """A magnet "dn" paraméterében a kiadás pontos fájlneve szerepel."""
+    match = _MAGNET_NAME_PATTERN.search(magnet)
+    if not match:
+        return ""
+
+    return unquote(match.group(1))
+
+
+def _parse_subsplease_episode(value: str) -> tuple[list[int], bool]:
+    """
+    A SubsPlease "episode" mezőjét bontja epizódszámokra.
+
+    "04" -> ([4], False), "01-13" -> ([1..13], False), "1171" -> ([1171], False),
+    "Movie" -> ([], True)
+    """
+    value = value.strip()
+
+    if value.lower() == _MOVIE_TOKEN:
+        return [], True
+
+    range_match = re.fullmatch(r"(\d{1,4})\s*-\s*(\d{1,4})", value)
+    if range_match:
+        start = int(range_match.group(1))
+        end = int(range_match.group(2))
+        if start <= end:
+            return list(range(start, end + 1)), False
+
+    if value.isdigit():
+        return [int(value)], False
+
+    return [], False
+
+
 def _parse_release_episodes(release_name: str) -> list[int] | None:
     """
     Kiolvassa, hogy a kiadás mely epizódokat tartalmazza.
@@ -419,6 +473,9 @@ class NyaaIndexerDefinition(BaseIndexerDefinition):
         self._titles_cache: dict[str, _CacheEntry] = {}
         self._titles_cache_loaded = False
         self._search_cache: dict[str, _CacheEntry] = {}
+
+        self._subsplease_index: dict[str, _SubsPleaseRelease] | None = None
+        self._subsplease_expires_at: float = 0.0
 
     @property
     def id(self) -> str:
@@ -575,6 +632,8 @@ class NyaaIndexerDefinition(BaseIndexerDefinition):
             base_titles[:_MAX_SEARCH_QUERIES] or sorted(normalized_titles, key=len)[:1]
         )
 
+        subsplease_index = await self._get_subsplease_index()
+
         results = await asyncio.gather(
             *(
                 self._search_release_group(
@@ -585,6 +644,7 @@ class NyaaIndexerDefinition(BaseIndexerDefinition):
                     season=season,
                     episode=episode,
                     is_movie=series is None,
+                    subsplease_index=subsplease_index,
                 )
                 for release_group in _RELEASE_GROUPS
             ),
@@ -658,6 +718,7 @@ class NyaaIndexerDefinition(BaseIndexerDefinition):
         season: int | None = None,
         episode: int | None = None,
         is_movie: bool = False,
+        subsplease_index: dict[str, _SubsPleaseRelease] | None = None,
     ) -> list[IndexerDefinitionTorrent]:
         """
         Végigmegy a címváltozatokon, és az első találatot adó kérésnél megáll.
@@ -667,6 +728,7 @@ class NyaaIndexerDefinition(BaseIndexerDefinition):
         ugyanazokat a kiadásokat hozná vissza.
         """
         torrents: list[IndexerDefinitionTorrent] = []
+        subsplease_index = subsplease_index or {}
 
         for query in queries:
             releases = await self._search(query, release_group)
@@ -694,16 +756,23 @@ class NyaaIndexerDefinition(BaseIndexerDefinition):
                 # letöltése csak késlelteti a listát (és a Nyaa rate limitjét
                 # is ez meríti ki). Csak akkor dobunk el egy kiadást, ha
                 # biztosan más epizódot tartalmaz.
-                release_episodes = _parse_release_episodes(release_name)
+                # A SubsPlease saját metaadata pontosan megmondja, hogy a
+                # kiadás melyik epizód (vagy hogy film), így ott nem a névből
+                # következtetünk.
+                known = subsplease_index.get(release_name)
+                if known is not None:
+                    release_episodes = None if known.is_movie else known.episodes
+                    release_is_movie = known.is_movie
+                else:
+                    release_episodes = _parse_release_episodes(release_name)
+                    release_is_movie = _MOVIE_TOKEN in release_title.split()
 
                 if episode is not None:
+                    if known is not None and known.is_movie:
+                        continue
                     if release_episodes is not None and episode not in release_episodes:
                         continue
-                elif (
-                    is_movie
-                    and release_episodes is not None
-                    and _MOVIE_TOKEN not in release_title.split()
-                ):
+                elif is_movie and release_episodes is not None and not release_is_movie:
                     # A "Youjo Senki Movie" alapcíme a "Youjo Senki II - 04"
                     # sorozat-kiadásra is illeszkedik, és filmnél a resolver a
                     # legnagyobb fájlt adja vissza - a felhasználó tehát a film
@@ -1146,6 +1215,71 @@ class NyaaIndexerDefinition(BaseIndexerDefinition):
             self.logger.warning(
                 "⚠️ Az anime lista gyorsítótárazása sikertelen: %s", error
             )
+
+    async def _get_subsplease_index(self) -> dict[str, _SubsPleaseRelease]:
+        """
+        A SubsPlease legutóbbi kiadásainak metaadata, kiadásnév szerint.
+
+        A magnet "dn" paramétere pontosan a kiadás fájlneve, ami megegyezik a
+        Nyaa-n szereplő névvel - így a két forrás összeköthető anélkül, hogy a
+        nevet elemeznénk.
+        """
+        if (
+            self._subsplease_index is not None
+            and time.time() < self._subsplease_expires_at
+        ):
+            return self._subsplease_index
+
+        index: dict[str, _SubsPleaseRelease] = {}
+
+        for page in range(1, _SUBSPLEASE_PAGES + 1):
+            try:
+                response = await self._metadata_client.get(
+                    _SUBSPLEASE_API_URL,
+                    params={"f": "latest", "tz": "UTC", "p": str(page)},
+                )
+                response.raise_for_status()
+                payload = response.json()
+            except Exception as error:
+                self.logger.warning(
+                    "⚠️ A SubsPlease API nem érhető el (%s), marad a névelemzés.",
+                    error,
+                )
+                break
+
+            # A lapozás végén {"error": "limit_reached"} érkezik.
+            if not isinstance(payload, dict) or not payload or "error" in payload:
+                break
+
+            for entry in payload.values():
+                if not isinstance(entry, dict):
+                    continue
+
+                show = (entry.get("show") or "").strip()
+                episodes, is_movie = _parse_subsplease_episode(
+                    str(entry.get("episode", ""))
+                )
+
+                for download in entry.get("downloads") or []:
+                    release_name = _release_name_from_magnet(download.get("magnet", ""))
+                    if not release_name:
+                        continue
+
+                    index[release_name] = _SubsPleaseRelease(
+                        show=show,
+                        episodes=episodes,
+                        is_movie=is_movie,
+                    )
+
+        if index:
+            self._subsplease_index = index
+            self._subsplease_expires_at = time.time() + _SUBSPLEASE_TTL_SECONDS
+            self.logger.info(
+                "✅ SubsPlease metaadat betöltve (%d kiadás).",
+                len(index),
+            )
+
+        return self._subsplease_index or {}
 
     async def _fetch_anilist_titles(self, anilist_ids: list[int]) -> _AnimeTitles:
         query = """

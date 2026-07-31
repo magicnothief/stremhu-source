@@ -10,6 +10,9 @@ from app.modules.indexer_definitions.integrations.nyaa import (
     _normalize,
     _parse_release_episodes,
     _parse_release_title,
+    _parse_subsplease_episode,
+    _release_name_from_magnet,
+    _SubsPleaseRelease,
 )
 from app.modules.indexer_definitions.schemas.internal import IndexerDefinitionTorrent
 
@@ -155,6 +158,56 @@ def test_releases_for_other_episodes_are_not_returned():
 
     # A 2. rész kiadása és az azt tartalmazó batch marad
     assert sorted(torrent.torrent_id for torrent in torrents) == ["2", "3"]
+
+
+def test_subsplease_episode_field_is_parsed():
+    assert _parse_subsplease_episode("04") == ([4], False)
+    assert _parse_subsplease_episode("1171") == ([1171], False)
+    assert _parse_subsplease_episode("01-13") == (list(range(1, 14)), False)
+    assert _parse_subsplease_episode("Movie") == ([], True)
+    # Ismeretlen alak: nem tudunk epizódot, de nem is film
+    assert _parse_subsplease_episode("OVA") == ([], False)
+
+
+def test_release_name_is_read_from_the_magnet():
+    magnet = (
+        "magnet:?xt=urn:btih:ABC&dn=%5BSubsPlease%5D%20Grand%20Blue%20S3%20-%20"
+        "04%20%281080p%29%20%5BABCD1234%5D.mkv&tr=http%3A%2F%2Ftracker"
+    )
+
+    assert (
+        _release_name_from_magnet(magnet)
+        == "[SubsPlease] Grand Blue S3 - 04 (1080p) [ABCD1234].mkv"
+    )
+    assert _release_name_from_magnet("magnet:?xt=urn:btih:ABC") == ""
+
+
+def test_subsplease_metadata_decides_instead_of_the_name():
+    """
+    A SubsPlease saját adata felülírja a névelemzést.
+
+    A "- 00" epizódszámú kiadás a névből epizódnak látszik, az API viszont
+    filmként jelöli - epizód-kérésre így nem kerül a listába.
+    """
+    film_release = "[SubsPlease] Youjo Senki Movie - 00 (1080p) [A].mkv"
+    definition = create_definition([create_release(film_release, "1", 5)])
+
+    torrents = asyncio.run(
+        definition._search_release_group(
+            "SubsPlease",
+            ["youjo senki"],
+            {"youjo senki movie"},
+            ["youjo senki"],
+            episode=4,
+            subsplease_index={
+                film_release: _SubsPleaseRelease(
+                    show="Youjo Senki Movie", episodes=[], is_movie=True
+                )
+            },
+        )
+    )
+
+    assert torrents == []
 
 
 def test_series_episodes_are_not_offered_for_a_movie():
