@@ -326,6 +326,33 @@ def test_shortened_release_name_matches_the_full_title():
     )
 
 
+BOTSURAKU_TITLE = _normalize(
+    "Botsuraku Yotei no Kizoku dakedo, Hima Datta kara Mahou wo Kiwamete mita"
+)
+
+
+def test_differently_spaced_title_still_matches():
+    """
+    A kiadó és az AniList másképp tagolja ugyanazt a címet.
+
+    Az AniList "Kiwamete mita"-t ír, az Erai-raws "Kiwametemita"-t - szóközök
+    nélkül viszont azonosak, enélkül a sorozathoz egy találat sem jönne vissza.
+    """
+    assert match_release(
+        "[Erai-raws] Botsuraku Yotei no Kizoku dakedo, Hima Datta kara Mahou wo "
+        "Kiwametemita - 12 [1080p CR WEB-DL AVC AAC][MultiSub][E8AF6368]",
+        {BOTSURAKU_TITLE},
+        strict=True,
+    )
+
+    # A tagolás eltérése nem hozhat össze két különböző sorozatot
+    assert not match_release(
+        "[SubsPlease] Kaiju No. 8 - 01 (1080p) [A].mkv",
+        {BOTSURAKU_TITLE},
+        strict=True,
+    )
+
+
 def test_franchise_root_does_not_match_a_sequel_title():
     """A rövidítés csak lefelé mehet, és nem lehet egy-két szavas gyökér."""
     # A folytatás kiadása nem illeszkedik az alapsorozat címére

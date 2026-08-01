@@ -250,6 +250,17 @@ def _base_title(normalized_title: str) -> str:
     return normalized_title
 
 
+def _compact(normalized_title: str) -> str:
+    """
+    Szóközök nélküli alak a cím összehasonlításához.
+
+    A kiadók és az AniList nem egyformán tagolják a hosszú japán címeket:
+    "Mahou wo Kiwamete mita" (AniList) és "Mahou wo Kiwametemita" (Erai-raws)
+    ugyanaz a sorozat, szóközök nélkül pedig már azonos is.
+    """
+    return normalized_title.replace(" ", "")
+
+
 def _strip_season_markers(normalized_title: str) -> str:
     """
     Eltávolítja az évad-jelölő tokeneket a normalizált címről.
@@ -874,7 +885,10 @@ class NyaaIndexerDefinition(BaseIndexerDefinition):
             release_base = _strip_season_markers(release_title)
 
             for title in normalized_titles:
-                if release_title == title:
+                # A szóközök nélküli összehasonlítás azért kell, mert a kiadók
+                # néha máshol tagolják a címet, mint az AniList:
+                # "Mahou wo Kiwamete mita" és "Mahou wo Kiwametemita".
+                if release_title == title or _compact(release_title) == _compact(title):
                     return True
 
                 # Ha a kiadás és a cím csak az évad-jelölőben tér el, akkor a
@@ -910,7 +924,7 @@ class NyaaIndexerDefinition(BaseIndexerDefinition):
             return False
 
         for title in normalized_titles:
-            if release_title == title:
+            if release_title == title or _compact(release_title) == _compact(title):
                 return True
             if release_title.startswith(f"{title} ") or title.startswith(
                 f"{release_title} "
