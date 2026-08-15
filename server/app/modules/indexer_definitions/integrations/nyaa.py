@@ -38,7 +38,7 @@ from app.modules.indexer_definitions.base_indexer_definition import (
 from app.modules.indexer_definitions.schemas.internal import (
     AuthError,
     IndexerDefinitionFindTorrentsResult,
-    IndexerDefinitionLogin,
+    IndexerDefinitionLoginPayload,
     IndexerDefinitionTorrent,
 )
 from app.modules.media_attributes.constants import MediaAttributeKey
@@ -546,7 +546,7 @@ class NyaaIndexerDefinition(BaseIndexerDefinition):
 
     async def _login(
         self,
-        credential: IndexerDefinitionLogin,
+        payload: IndexerDefinitionLoginPayload,
     ) -> httpx.Response:
         """
         A Nyaa publikus tracker, nincs szükség hitelesítésre.

@@ -4,6 +4,7 @@ from abc import ABC, abstractmethod
 
 import httpx
 import pydash
+import pyotp
 
 from app.common.schemas.internal import SeriesInfo
 from app.modules.indexer_definitions.exceptions import (
@@ -20,6 +21,7 @@ from app.modules.indexer_definitions.schemas.internal import (
     AuthSessionError,
     IndexerDefinitionFindTorrentsResult,
     IndexerDefinitionLogin,
+    IndexerDefinitionLoginPayload,
     IndexerDefinitionTorrent,
 )
 
@@ -150,6 +152,11 @@ class BaseIndexerDefinition(ABC):
         return False
 
     @property
+    def supports_totp(self) -> bool:
+        """Támogatja-e az indexer a TOTP (2FA) bejelentkezést."""
+        return False
+
+    @property
     def supports_hit_and_run(self) -> bool:
         """
         Van-e az oldalnak Hit'n'Run szabálya.
@@ -176,7 +183,7 @@ class BaseIndexerDefinition(ABC):
         """
 
     @abstractmethod
-    async def _login(self, credential: IndexerDefinitionLogin) -> httpx.Response:
+    async def _login(self, payload: IndexerDefinitionLoginPayload) -> httpx.Response:
         """Végrehajtja a tényleges POST bejelentkezési kérést a indexer felé."""
 
     @abstractmethod
@@ -235,7 +242,22 @@ class BaseIndexerDefinition(ABC):
 
         self._client.cookies.clear()
 
-        await self._login(credential)
+        totp_code: str | None = None
+        if credential.totp_secret:
+            try:
+                totp_code = pyotp.TOTP(credential.totp_secret).now()
+            except Exception:
+                raise AuthenticationException(
+                    "Érvénytelen 2FA titkos kulcs (TOTP) formátum."
+                )
+
+        await self._login(
+            IndexerDefinitionLoginPayload(
+                username=credential.username,
+                password=credential.password,
+                totp_code=totp_code,
+            )
+        )
 
         if not is_first_login and self._indexer_account_storage:
             try:
