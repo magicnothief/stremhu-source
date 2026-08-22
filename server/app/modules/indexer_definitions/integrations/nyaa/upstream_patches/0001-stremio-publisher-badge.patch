@@ -1,0 +1,34 @@
+diff --git a/server/app/modules/stremio/schemas.py b/server/app/modules/stremio/schemas.py
+index 0249451..4cd4338 100644
+--- a/server/app/modules/stremio/schemas.py
++++ b/server/app/modules/stremio/schemas.py
+@@ -238,9 +238,28 @@ class StremioStream(BaseModel):
+         if torrent_stream.is_persisted_torrent:
+             readable_is_persisted = "⭐"
+ 
++        # Kiadói badge (Nyaa provider). Emoji nélkül jelenítjük meg, mert a
++        # badge maga már szögletes zárójeles: "[ToonsHub]".
++        publisher_attributes = cls._attributes_parser(
++            preference_id="nyaa-publisher",
++            attributes=media_attributes,
++        )
++        readable_publisher = (
++            ", ".join(
++                attribute.short_name or attribute.name
++                for attribute in publisher_attributes
++            )
++            or None
++        )
++
+         name = " | ".join(
+             compact(
+-                [readable_is_persisted, readable_resolutions, readable_video_qualities]
++                [
++                    readable_is_persisted,
++                    readable_publisher,
++                    readable_resolutions,
++                    readable_video_qualities,
++                ]
+             )
+         )
+         description = "\n".join(

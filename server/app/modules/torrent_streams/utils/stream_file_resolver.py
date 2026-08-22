@@ -1,11 +1,60 @@
 from __future__ import annotations
 
+import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from app.common.schemas.internal import SeriesInfo
 from app.common.torrent_info import TorrentFileInfo, TorrentInfo
 from app.modules.torrent_streams.utils.resolver_helpers import is_sample_or_trash
 from app.modules.torrent_streams.utils.series_parser import SeriesParser
+
+logger = logging.getLogger(__name__)
+
+# Külső epizód-illesztő.
+#
+# A `SeriesParser` a nyugati sorozatok elnevezési szokásait ismeri, az anime
+# kiadások viszont gyakran folytatólagos sorszámot használnak
+# ("One Piece - 1174" = 23. évad 20. rész). Az átváltáshoz a sorozat
+# évadszerkezete kell, ami indexer-specifikus metaadat, ezért nem a core
+# feladata.
+#
+# Egy illesztő azt válaszolja meg, hogy az adott név (torrent-, mappa- vagy
+# fájlnév) lefedi-e a kért évadot/epizódot:
+#   True  - igen, ez a kért epizód
+#   False - nem, biztosan más epizód
+#   None  - nem illetékes, döntsön a beépített logika
+EpisodeMatcher = Callable[[str, str, SeriesInfo], "bool | None"]
+
+_episode_matchers: list[EpisodeMatcher] = []
+
+
+def register_episode_matcher(matcher: EpisodeMatcher) -> None:
+    """Külső epizód-illesztő regisztrálása."""
+    if matcher not in _episode_matchers:
+        _episode_matchers.append(matcher)
+
+
+def unregister_episode_matcher(matcher: EpisodeMatcher) -> None:
+    if matcher in _episode_matchers:
+        _episode_matchers.remove(matcher)
+
+
+def match_episode_externally(
+    imdb_id: str,
+    name: str,
+    series: SeriesInfo,
+) -> bool | None:
+    """Az első illetékes illesztő válasza, vagy None."""
+    for matcher in _episode_matchers:
+        try:
+            result = matcher(imdb_id, name, series)
+        except Exception:
+            logger.exception("Hiba a külső epizód-illesztőben: %s", name)
+            continue
+        if result is not None:
+            return result
+    return None
 
 
 @dataclass
@@ -25,13 +74,21 @@ class StreamFileResolver:
         self,
         torrent_info: TorrentInfo,
         series: SeriesInfo | None = None,
+        imdb_id: str | None = None,
     ):
         self.torrent_info = torrent_info
         self.series = series
+        self.imdb_id = imdb_id
 
         self.valid_files = [
             file for file in torrent_info.files if not is_sample_or_trash(file.name)
         ]
+
+    def _external_match(self, name: str) -> bool | None:
+        """Külső illesztő megkérdezése, ha van regisztrálva és van imdb_id."""
+        if not _episode_matchers or self.series is None or not self.imdb_id:
+            return None
+        return match_episode_externally(self.imdb_id, name, self.series)
 
     @staticmethod
     def _get_largest_video_file(
@@ -82,6 +139,10 @@ class StreamFileResolver:
             return []
 
         if isinstance(node, FileNode):
+            external = self._external_match(node.name)
+            if external is not None:
+                return [node.file_info] if external else []
+
             parser = SeriesParser(node.name)
             seasons, episodes = parser.parse(
                 context_seasons=[inherited_season] if inherited_season else None
@@ -103,6 +164,10 @@ class StreamFileResolver:
             return []
 
         elif isinstance(node, FolderNode):
+            external = self._external_match(node.name)
+            if external is False:
+                return []
+
             parser = SeriesParser(node.name)
             seasons, episodes = parser.parse()
 
@@ -111,7 +176,11 @@ class StreamFileResolver:
             if seasons and len(seasons) == 1:
                 folder_season = seasons[0]
 
-            if folder_season is not None and folder_season != self.series.season:
+            if (
+                external is None
+                and folder_season is not None
+                and folder_season != self.series.season
+            ):
                 return []
 
             effective_folder_season = folder_season if folder_season is not None else 1
@@ -147,17 +216,27 @@ class StreamFileResolver:
         # Torrent root feldolgozása (gyökér kontextus) egyszer
         torrent_seasons, torrent_episodes = SeriesParser(self.torrent_info.name).parse()
 
-        if torrent_seasons and self.series.season not in torrent_seasons:
+        # Külső illesztő elsőbbséget élvez a torrent nevének értelmezésében
+        external = self._external_match(self.torrent_info.name)
+
+        if external is False:
             return None
 
-        # Early optimization 1: Exact episode match in torrent name
-        if torrent_episodes:
-            exact_episode = len(torrent_episodes) == 1
-            if exact_episode:
-                if self.series.episode in torrent_episodes:
-                    return self._get_largest_video_file(self.valid_files)
-                else:
-                    return None
+        if external is True and len(self.valid_files) == 1:
+            return self.valid_files[0]
+
+        if external is None:
+            if torrent_seasons and self.series.season not in torrent_seasons:
+                return None
+
+            # Early optimization 1: Exact episode match in torrent name
+            if torrent_episodes:
+                exact_episode = len(torrent_episodes) == 1
+                if exact_episode:
+                    if self.series.episode in torrent_episodes:
+                        return self._get_largest_video_file(self.valid_files)
+                    else:
+                        return None
 
         # Fa felépítése
         root_node = self._build_tree()

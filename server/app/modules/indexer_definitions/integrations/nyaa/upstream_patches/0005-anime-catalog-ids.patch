@@ -1,0 +1,240 @@
+diff --git a/server/app/common/external_ids.py b/server/app/common/external_ids.py
+new file mode 100644
+index 0000000..abd10ec
+--- /dev/null
++++ b/server/app/common/external_ids.py
+@@ -0,0 +1,64 @@
++"""
++Külső (nem IMDb) tartalomazonosítók feloldása.
++
++A Stremio / Nuvio anime katalógusai (pl. Anime Kitsu) nem IMDb azonosítót
++használnak, hanem sajátot: `kitsu:50048:8`, `mal:62080:8`, `anilist:...`,
++`anidb:...`. A StremHU keresési lánca viszont IMDb azonosítóra épül.
++
++Ez a modul egy regisztrációs pontot ad: egy provider bejegyezhet feloldót,
++ami a külső azonosítót IMDb azonosítóra és évad/epizód párra fordítja. Ha
++nincs feloldó (vagy nem ismeri az azonosítót), a kérés egyszerűen üres
++találattal tér vissza - a többi indexer működése változatlan.
++"""
++
++from __future__ import annotations
++
++import logging
++from collections.abc import Awaitable, Callable
++
++from app.common.schemas.internal import ImdbInfo
++
++logger = logging.getLogger(__name__)
++
++# A támogatott külső azonosító-források (a Stremio addonok `idPrefixes` értékei)
++EXTERNAL_ID_SOURCES: tuple[str, ...] = ("kitsu", "mal", "anilist", "anidb")
++
++# (forrás, azonosító, epizód) -> ImdbInfo | None
++ExternalIdResolver = Callable[[str, str, "int | None"], Awaitable["ImdbInfo | None"]]
++
++_resolvers: list[ExternalIdResolver] = []
++
++
++def register_external_id_resolver(resolver: ExternalIdResolver) -> None:
++    if resolver not in _resolvers:
++        _resolvers.append(resolver)
++
++
++def unregister_external_id_resolver(resolver: ExternalIdResolver) -> None:
++    if resolver in _resolvers:
++        _resolvers.remove(resolver)
++
++
++def has_external_id_resolver() -> bool:
++    return bool(_resolvers)
++
++
++async def resolve_external_id(
++    source: str,
++    external_id: str,
++    episode: int | None = None,
++) -> ImdbInfo | None:
++    """Az első sikeres feloldás eredménye, vagy None."""
++    for resolver in _resolvers:
++        try:
++            resolved = await resolver(source, external_id, episode)
++        except Exception:
++            logger.exception(
++                "Hiba a külső azonosító feloldásában: %s:%s", source, external_id
++            )
++            continue
++
++        if resolved is not None:
++            return resolved
++
++    return None
+diff --git a/server/app/modules/stremio/enums.py b/server/app/modules/stremio/enums.py
+index 4fbad93..cbb2e57 100644
+--- a/server/app/modules/stremio/enums.py
++++ b/server/app/modules/stremio/enums.py
+@@ -4,6 +4,7 @@ from enum import Enum
+ class ContentType(str, Enum):
+     MOVIE = "movie"
+     SERIES = "series"
++    ANIME = "anime"
+     CHANNEL = "channel"
+     TV = "tv"
+ 
+@@ -39,8 +40,10 @@ class ManifestConfigType(str, Enum):
+ class StreamIdType(str, Enum):
+     TORRENT = "torrent"
+     IMDB = "imdb"
++    EXTERNAL = "external"
+ 
+ 
+ class MediaType(str, Enum):
+     MOVIE = "movie"
+     SERIES = "series"
++    ANIME = "anime"
+diff --git a/server/app/modules/stremio/service.py b/server/app/modules/stremio/service.py
+index 0337764..ddb34ba 100644
+--- a/server/app/modules/stremio/service.py
++++ b/server/app/modules/stremio/service.py
+@@ -1,5 +1,10 @@
+ import re
+ 
++from app.common.external_ids import (
++    EXTERNAL_ID_SOURCES,
++    has_external_id_resolver,
++    resolve_external_id,
++)
+ from app.config import NodeEnv, config
+ from app.modules.settings.service import SettingsService
+ from app.modules.stremio.constants import (
+@@ -12,6 +17,7 @@ from app.modules.stremio.enums import (
+     ShortManifestResource,
+ )
+ from app.modules.stremio.schemas import (
++    ExternalStreamId,
+     Manifest,
+     ManifestBehaviorHints,
+     ManifestCatalog,
+@@ -74,8 +80,14 @@ class StremioService:
+                 ShortManifestResource.CATALOG,
+                 ShortManifestResource.META,
+             ],
+-            types=[ContentType.MOVIE, ContentType.SERIES],
+-            id_prefixes=["tt", ADDON_APP_PREFIX_ID],
++            types=[ContentType.MOVIE, ContentType.SERIES, ContentType.ANIME],
++            # Az anime katalógusok (Anime Kitsu és társai) saját azonosítót
++            # használnak; ezeket csak akkor hirdetjük meg, ha van feloldójuk.
++            id_prefixes=[
++                "tt",
++                ADDON_APP_PREFIX_ID,
++                *(EXTERNAL_ID_SOURCES if has_external_id_resolver() else ()),
++            ],
+             catalogs=catalogs,
+             behavior_hints=ManifestBehaviorHints(
+                 configurable=True,
+@@ -102,11 +114,28 @@ class StremioService:
+                 for torrent_stream in torrent_streams
+             ]
+ 
++        # Külső (anime) azonosító feloldása IMDb azonosítóra
++        if isinstance(parsed_id, ExternalStreamId):
++            resolved = await resolve_external_id(
++                parsed_id.source,
++                parsed_id.external_id,
++                parsed_id.episode,
++            )
++
++            if resolved is None:
++                return []
++
++            imdb_id = resolved.imdb_id
++            series_info = resolved.series_info
++        else:
++            imdb_id = parsed_id.imdb_id
++            series_info = parsed_id.series_info
++
+         # IMDb alapú stream lekérdezés kereséssel és feloldással
+         torrent_streams, errors = await self._torrent_streams_service.find_by_imdb(
+             user=user,
+-            imdb_id=parsed_id.imdb_id,
+-            series=parsed_id.series_info,
++            imdb_id=imdb_id,
++            series=series_info,
+         )
+ 
+         stremio_streams = [
+diff --git a/server/app/modules/stremio/utils.py b/server/app/modules/stremio/utils.py
+index f5abb03..12d3f81 100644
+--- a/server/app/modules/stremio/utils.py
++++ b/server/app/modules/stremio/utils.py
+@@ -1,9 +1,11 @@
+ from fastapi import HTTPException, status
+ 
++from app.common.external_ids import EXTERNAL_ID_SOURCES
+ from app.common.schemas.internal import SeriesInfo
+ from app.modules.stremio.constants import ADDON_APP_PREFIX_ID
+ from app.modules.stremio.enums import StreamIdType
+ from app.modules.stremio.schemas import (
++    ExternalStreamId,
+     ImdbStreamId,
+     ParsedCatalogId,
+     ParsedExtra,
+@@ -18,6 +20,8 @@ def parse_stream_id(value: str) -> StreamId:
+     - "stremhu-source:<indexer_id>:<torrent_id>" → torrent stream
+     - "tt1234567" → IMDB stream
+     - "tt1234567:1:2" → IMDB stream sorozattal (season=1, episode=2)
++    - "kitsu:50048:8" → külső (anime) azonosító, epizóddal
++    - "kitsu:50048:1:8" → külső azonosító évaddal és epizóddal
+     """
+     is_app = value.startswith(ADDON_APP_PREFIX_ID)
+ 
+@@ -47,6 +51,27 @@ def parse_stream_id(value: str) -> StreamId:
+         )
+ 
+     parts = value.split(":")
++
++    # Anime katalógusok (Anime Kitsu és társai) nem IMDb azonosítót küldenek.
++    if parts[0].lower() in EXTERNAL_ID_SOURCES and len(parts) > 1 and parts[1]:
++        numbers = [int(part) for part in parts[2:] if part.isdigit()]
++
++        external_season: int | None = None
++        external_episode: int | None = None
++
++        if len(numbers) == 1:
++            external_episode = numbers[0]
++        elif len(numbers) >= 2:
++            external_season, external_episode = numbers[0], numbers[1]
++
++        return ExternalStreamId(
++            type=StreamIdType.EXTERNAL,
++            source=parts[0].lower(),
++            external_id=parts[1],
++            season=external_season,
++            episode=external_episode,
++        )
++
+     imdb_id = parts[0]
+ 
+     season: int | None = None
+diff --git a/server/app/modules/stremio/schemas.py b/server/app/modules/stremio/schemas.py
+index 0249451..0d4381e 100644
+--- a/server/app/modules/stremio/schemas.py
++++ b/server/app/modules/stremio/schemas.py
+@@ -472,7 +491,17 @@ class TorrentStreamId(BaseModel):
+     torrent_id: str
+ 
+ 
+-StreamId = ImdbStreamId | TorrentStreamId
++class ExternalStreamId(BaseModel):
++    """Nem IMDb azonosító (pl. Anime Kitsu: `kitsu:50048:8`)."""
++
++    type: StreamIdType = StreamIdType.EXTERNAL
++    source: str
++    external_id: str
++    season: int | None = None
++    episode: int | None = None
++
++
++StreamId = ImdbStreamId | TorrentStreamId | ExternalStreamId
+ 
+ 
+ class ParsedCatalogId(BaseModel):

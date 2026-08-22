@@ -238,9 +238,28 @@ class StremioStream(BaseModel):
         if torrent_stream.is_persisted_torrent:
             readable_is_persisted = "⭐"
 
+        # Kiadói badge (Nyaa provider). Emoji nélkül jelenítjük meg, mert a
+        # badge maga már szögletes zárójeles: "[ToonsHub]".
+        publisher_attributes = cls._attributes_parser(
+            preference_id="nyaa-publisher",
+            attributes=media_attributes,
+        )
+        readable_publisher = (
+            ", ".join(
+                attribute.short_name or attribute.name
+                for attribute in publisher_attributes
+            )
+            or None
+        )
+
         name = " | ".join(
             compact(
-                [readable_is_persisted, readable_resolutions, readable_video_qualities]
+                [
+                    readable_is_persisted,
+                    readable_publisher,
+                    readable_resolutions,
+                    readable_video_qualities,
+                ]
             )
         )
         description = "\n".join(
@@ -472,7 +491,17 @@ class TorrentStreamId(BaseModel):
     torrent_id: str
 
 
-StreamId = ImdbStreamId | TorrentStreamId
+class ExternalStreamId(BaseModel):
+    """Nem IMDb azonosító (pl. Anime Kitsu: `kitsu:50048:8`)."""
+
+    type: StreamIdType = StreamIdType.EXTERNAL
+    source: str
+    external_id: str
+    season: int | None = None
+    episode: int | None = None
+
+
+StreamId = ImdbStreamId | TorrentStreamId | ExternalStreamId
 
 
 class ParsedCatalogId(BaseModel):

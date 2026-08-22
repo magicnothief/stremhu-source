@@ -1,9 +1,11 @@
 from fastapi import HTTPException, status
 
+from app.common.external_ids import EXTERNAL_ID_SOURCES
 from app.common.schemas.internal import SeriesInfo
 from app.modules.stremio.constants import ADDON_APP_PREFIX_ID
 from app.modules.stremio.enums import StreamIdType
 from app.modules.stremio.schemas import (
+    ExternalStreamId,
     ImdbStreamId,
     ParsedCatalogId,
     ParsedExtra,
@@ -18,6 +20,8 @@ def parse_stream_id(value: str) -> StreamId:
     - "stremhu-source:<indexer_id>:<torrent_id>" → torrent stream
     - "tt1234567" → IMDB stream
     - "tt1234567:1:2" → IMDB stream sorozattal (season=1, episode=2)
+    - "kitsu:50048:8" → külső (anime) azonosító, epizóddal
+    - "kitsu:50048:1:8" → külső azonosító évaddal és epizóddal
     """
     is_app = value.startswith(ADDON_APP_PREFIX_ID)
 
@@ -47,6 +51,27 @@ def parse_stream_id(value: str) -> StreamId:
         )
 
     parts = value.split(":")
+
+    # Anime katalógusok (Anime Kitsu és társai) nem IMDb azonosítót küldenek.
+    if parts[0].lower() in EXTERNAL_ID_SOURCES and len(parts) > 1 and parts[1]:
+        numbers = [int(part) for part in parts[2:] if part.isdigit()]
+
+        external_season: int | None = None
+        external_episode: int | None = None
+
+        if len(numbers) == 1:
+            external_episode = numbers[0]
+        elif len(numbers) >= 2:
+            external_season, external_episode = numbers[0], numbers[1]
+
+        return ExternalStreamId(
+            type=StreamIdType.EXTERNAL,
+            source=parts[0].lower(),
+            external_id=parts[1],
+            season=external_season,
+            episode=external_episode,
+        )
+
     imdb_id = parts[0]
 
     season: int | None = None

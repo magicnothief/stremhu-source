@@ -1,0 +1,318 @@
+"""A NyaaIndexerDefinition leképezési és szűrési logikájának tesztjei."""
+
+import asyncio
+
+import pytest
+
+from app.modules.indexer_definitions.exceptions import IndexerDefinitionException
+from app.modules.indexer_definitions.integrations.nyaa import (
+    NyaaIndexerDefinition,
+    episode_matcher,
+)
+from app.modules.indexer_definitions.integrations.nyaa.metadata import AnimeMetadata
+from app.modules.indexer_definitions.integrations.nyaa.numbering import SeasonMap
+from app.modules.indexer_definitions.integrations.nyaa.publishers import (
+    publisher_attribute_id,
+)
+from app.modules.indexer_definitions.integrations.nyaa.rss import (
+    NyaaTorrent,
+    NyaaUnavailableException,
+)
+from app.modules.indexer_definitions.integrations.nyaa.settings import override_settings
+
+IMDB_ID = "tt22248376"
+
+FRIEREN_METADATA = AnimeMetadata(
+    imdb_id=IMDB_ID,
+    titles=("Sousou no Frieren", "Frieren: Beyond Journey's End"),
+    season_map=SeasonMap(counts=((1, 28), (2, 10))),
+    kind="series",
+)
+
+
+def _torrent(title: str, torrent_id: str = "1", seeders: int = 100) -> NyaaTorrent:
+    return NyaaTorrent(
+        torrent_id=torrent_id,
+        title=title,
+        download_url=f"https://nyaa.si/download/{torrent_id}.torrent",
+        view_url=f"https://nyaa.si/view/{torrent_id}",
+        info_hash=None,
+        seeders=seeders,
+        leechers=0,
+        downloads=0,
+        size_bytes=1024,
+        category_id="1_2",
+        category="Anime - English-translated",
+        trusted=False,
+        remake=False,
+    )
+
+
+def _run(
+    results: list[NyaaTorrent],
+    metadata: AnimeMetadata = FRIEREN_METADATA,
+    **settings,
+):
+    """Provider futtatása kizárólag stubolt hálózati rétegekkel."""
+    override_settings(**settings)
+    provider = NyaaIndexerDefinition()
+
+    async def fake_search(query, category="1_2", page=None, mirror_index=None):
+        return list(results)
+
+    async def fake_resolve(imdb_id):
+        return metadata
+
+    provider._rss.search = fake_search  # type: ignore[method-assign]
+    provider._metadata.resolve = fake_resolve
+
+    try:
+        return asyncio.run(provider.find_torrents_by_imdb_id(IMDB_ID))
+    finally:
+        asyncio.run(provider.close())
+
+
+def test_results_are_mapped_to_indexer_torrents():
+    torrents = _run(
+        [
+            _torrent(
+                "[ToonsHub] Sousou no Frieren S02E05 1080p CR WEB-DL AAC2.0 H.264",
+                torrent_id="111",
+                seeders=500,
+            )
+        ]
+    )
+
+    assert len(torrents) == 1
+    torrent = torrents[0]
+    assert torrent.torrent_id == "111"
+    assert torrent.imdb_id == IMDB_ID
+    assert torrent.seeders == 500
+    assert torrent.download_url == "https://nyaa.si/download/111.torrent"
+    assert "1080p" in torrent.attribute_ids
+    assert "web-dl" in torrent.attribute_ids
+
+
+def test_publisher_filter_keeps_only_configured_groups():
+    torrents = _run(
+        [
+            _torrent("[ToonsHub] Sousou no Frieren S02E05 1080p WEB-DL", "1"),
+            _torrent("[EMBER] Sousou no Frieren S02E05 1080p WEB-DL", "2"),
+            _torrent("[Yameii] Sousou no Frieren S02E05 1080p WEB-DL", "3"),
+        ],
+        publishers=("ToonsHub", "Yameii"),
+        publisher_mode="only",
+    )
+
+    assert sorted(torrent.torrent_id for torrent in torrents) == ["1", "3"]
+
+
+def test_prefer_mode_keeps_everything_but_orders_by_publisher():
+    torrents = _run(
+        [
+            _torrent("[EMBER] Sousou no Frieren S02E05 1080p WEB-DL", "2", seeders=999),
+            _torrent(
+                "[ToonsHub] Sousou no Frieren S02E05 1080p WEB-DL", "1", seeders=1
+            ),
+        ],
+        publishers=("ToonsHub",),
+        publisher_mode="prefer",
+    )
+
+    assert [torrent.torrent_id for torrent in torrents] == ["1", "2"]
+
+
+def test_publisher_badge_is_attached_to_attributes():
+    torrents = _run(
+        [_torrent("[ToonsHub] Sousou no Frieren S02E05 1080p WEB-DL", "1")],
+        publishers=("ToonsHub",),
+    )
+
+    assert publisher_attribute_id("ToonsHub") in torrents[0].attribute_ids
+
+
+def test_publisher_badge_can_be_disabled():
+    torrents = _run(
+        [_torrent("[ToonsHub] Sousou no Frieren S02E05 1080p WEB-DL", "1")],
+        publishers=("ToonsHub",),
+        publisher_badges=False,
+    )
+
+    assert publisher_attribute_id("ToonsHub") not in torrents[0].attribute_ids
+
+
+def test_low_seeder_results_are_dropped():
+    torrents = _run(
+        [
+            _torrent(
+                "[ToonsHub] Sousou no Frieren S02E05 1080p WEB-DL", "1", seeders=0
+            ),
+            _torrent(
+                "[ToonsHub] Sousou no Frieren S02E06 1080p WEB-DL", "2", seeders=5
+            ),
+        ],
+        min_seeders=1,
+    )
+
+    assert [torrent.torrent_id for torrent in torrents] == ["2"]
+
+
+def test_unrelated_series_is_filtered_out():
+    torrents = _run(
+        [
+            _torrent("[ToonsHub] Sousou no Frieren S02E05 1080p WEB-DL", "1"),
+            _torrent("[ToonsHub] JUJUTSU KAISEN S03E12 1080p WEB-DL", "2"),
+        ]
+    )
+
+    assert [torrent.torrent_id for torrent in torrents] == ["1"]
+
+
+ABSOLUTE_RELEASES = [
+    # A 33. rész valójában a 2. évad 5. része
+    ("[SubsPlease] Sousou no Frieren - 33 (1080p) [ABC12345].mkv", "1"),
+    ("[SubsPlease] Sousou no Frieren - 12 (1080p) [ABC12346].mkv", "2"),
+]
+
+
+def test_absolute_releases_are_kept_when_the_episode_matcher_is_active():
+    """
+    Aktív epizód-illesztővel a core is helyesen oldja fel a folytatólagos
+    sorszámozást, ezért nem kell eldobni ezeket a kiadásokat.
+    """
+    episode_matcher.register()
+    torrents = _run([_torrent(title, id_) for title, id_ in ABSOLUTE_RELEASES])
+
+    assert sorted(torrent.torrent_id for torrent in torrents) == ["1", "2"]
+
+
+def test_absolute_releases_are_dropped_without_the_episode_matcher():
+    """
+    Az illesztő nélkül (nincs alkalmazva a core patch) a 33. részt a core az
+    1. évad 33. részének olvasná - ezt inkább nem adjuk vissza.
+    """
+    episode_matcher.unregister()
+    try:
+        torrents = _run([_torrent(title, id_) for title, id_ in ABSOLUTE_RELEASES])
+    finally:
+        episode_matcher.register()
+
+    assert [torrent.torrent_id for torrent in torrents] == ["2"]
+
+
+def test_strict_mapping_can_be_disabled():
+    episode_matcher.unregister()
+    try:
+        torrents = _run(
+            [
+                _torrent(
+                    "[SubsPlease] Sousou no Frieren - 33 (1080p) [ABC12345].mkv", "1"
+                )
+            ],
+            strict_episode_mapping=False,
+        )
+    finally:
+        episode_matcher.register()
+
+    assert [torrent.torrent_id for torrent in torrents] == ["1"]
+
+
+def test_movies_and_specials_are_dropped_for_series():
+    torrents = _run(
+        [
+            _torrent("[Group] Sousou no Frieren - Movie 01 (BD 1080p)", "1"),
+            _torrent("[Group] Sousou no Frieren - Special [720p].mkv", "2"),
+            _torrent("[ToonsHub] Sousou no Frieren S02E05 1080p WEB-DL", "3"),
+        ]
+    )
+
+    assert [torrent.torrent_id for torrent in torrents] == ["3"]
+
+
+def test_duplicate_results_across_queries_are_deduplicated():
+    duplicate = _torrent("[ToonsHub] Sousou no Frieren S02E05 1080p WEB-DL", "1")
+    torrents = _run([duplicate, duplicate])
+
+    assert len(torrents) == 1
+
+
+def test_results_are_capped():
+    results = [
+        _torrent(
+            f"[ToonsHub] Sousou no Frieren S02E{index:02d} 1080p WEB-DL",
+            str(index),
+            seeders=index,
+        )
+        for index in range(1, 11)
+    ]
+
+    torrents = _run(results, max_results=3)
+    assert len(torrents) == 3
+
+
+def test_missing_title_metadata_returns_no_results():
+    """Ha nincs feloldható cím, nem hibázunk - üres listát adunk vissza."""
+    torrents = _run(
+        [_torrent("[ToonsHub] Sousou no Frieren S02E05 1080p WEB-DL", "1")],
+        metadata=AnimeMetadata(imdb_id=IMDB_ID, titles=(), kind="series"),
+    )
+
+    assert torrents == []
+
+
+def test_missing_season_metadata_still_returns_first_season_releases():
+    torrents = _run(
+        [_torrent("[SubsPlease] Sousou no Frieren - 12 (1080p) [ABC12345].mkv", "1")],
+        metadata=AnimeMetadata(
+            imdb_id=IMDB_ID,
+            titles=("Sousou no Frieren",),
+            season_map=SeasonMap(),
+            kind="series",
+        ),
+    )
+
+    assert [torrent.torrent_id for torrent in torrents] == ["1"]
+
+
+def test_unavailable_tracker_surfaces_as_indexer_error():
+    override_settings()
+    provider = NyaaIndexerDefinition()
+
+    async def failing_search(query, category="1_2", page=None, mirror_index=None):
+        raise NyaaUnavailableException("egyik tükör sem érhető el")
+
+    async def fake_resolve(imdb_id):
+        return FRIEREN_METADATA
+
+    provider._rss.search = failing_search  # type: ignore[method-assign]
+    provider._metadata.resolve = fake_resolve
+
+    try:
+        with pytest.raises(IndexerDefinitionException):
+            asyncio.run(provider.find_torrents_by_imdb_id(IMDB_ID))
+    finally:
+        asyncio.run(provider.close())
+
+
+def test_provider_identity_and_capabilities():
+    override_settings()
+    provider = NyaaIndexerDefinition()
+    try:
+        assert provider.id == "nyaa"
+        assert provider.name == "Nyaa"
+        assert provider.details_path == "/view/{torrent_id}"
+        assert provider.requires_full_download is False
+        assert provider.supports_totp is False
+        assert provider.disabled is False
+        assert asyncio.run(provider.find_hit_and_run_ids()) == []
+    finally:
+        asyncio.run(provider.close())
+
+
+def test_provider_is_discovered_by_core():
+    from app.modules.indexer_definitions.integrations import (
+        discover_indexer_definitions,
+    )
+
+    names = {definition.__name__ for definition in discover_indexer_definitions()}
+    assert "NyaaIndexerDefinition" in names

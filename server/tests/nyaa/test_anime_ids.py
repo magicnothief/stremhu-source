@@ -1,0 +1,283 @@
+"""
+Anime katalógus azonosítók (Kitsu / MAL / AniList / AniDB) feloldásának tesztjei.
+
+A Stremio és a Nuvio anime katalógusai nem IMDb azonosítót küldenek, hanem
+sajátot (`kitsu:50048:8`), és a tartalom típusa `anime`. Enélkül a StremHU
+addon meg sem jelenik az anime találatoknál.
+"""
+
+import asyncio
+
+import pytest
+
+from app.common.external_ids import (
+    EXTERNAL_ID_SOURCES,
+    has_external_id_resolver,
+    register_external_id_resolver,
+    resolve_external_id,
+    unregister_external_id_resolver,
+)
+from app.common.schemas.internal import ImdbInfo, SeriesInfo
+from app.modules.indexer_definitions.integrations.nyaa.anime_ids import (
+    AnimeIdResolver,
+    build_index,
+)
+from app.modules.indexer_definitions.integrations.nyaa.numbering import SeasonMap
+from app.modules.stremio.enums import ContentType, MediaType, StreamIdType
+from app.modules.stremio.schemas import ExternalStreamId, ImdbStreamId
+from app.modules.stremio.utils import parse_stream_id
+
+# A Fribb/anime-lists adathalmaz valós bejegyzései
+ENTRIES = [
+    {
+        "type": "TV",
+        "kitsu_id": 50048,
+        "mal_id": 62080,
+        "anilist_id": 196219,
+        "anidb_id": 18923,
+        "imdb_id": ["tt41278636"],
+        "season": {"tvdb": 1},
+        "episode_offset": None,
+    },
+    {
+        # Frieren 2. évad: saját Kitsu bejegyzés, de a 2. évadra képződik le
+        "type": "TV",
+        "kitsu_id": 49240,
+        "mal_id": 59978,
+        "anilist_id": 182255,
+        "imdb_id": ["tt22248376"],
+        "season": {"tvdb": 2, "tmdb": 1},
+        "episode_offset": {"tmdb": 28},
+    },
+    {
+        # One Piece: nincs évadjelölés, a sorszám folytatólagos
+        "type": "TV",
+        "kitsu_id": 12,
+        "mal_id": 21,
+        "imdb_id": ["tt0388629"],
+        "season": None,
+        "episode_offset": None,
+    },
+    {
+        # IMDb azonosító nélküli bejegyzés: nem kerül az indexbe
+        "type": "OVA",
+        "kitsu_id": 99999,
+        "imdb_id": None,
+    },
+]
+
+ONE_PIECE_SEASONS = SeasonMap(
+    counts=(*((season, 52) for season in range(1, 22)), (22, 62), (23, 60))
+)
+
+
+@pytest.fixture
+def resolver() -> AnimeIdResolver:
+    async def season_map_provider(imdb_id: str) -> SeasonMap:
+        return ONE_PIECE_SEASONS if imdb_id == "tt0388629" else SeasonMap()
+
+    instance = AnimeIdResolver(season_map_provider=season_map_provider)
+    instance._index = build_index(ENTRIES)
+    return instance
+
+
+# ──────────────────────────────────────────────
+# Index építés
+# ──────────────────────────────────────────────
+
+
+def test_index_maps_every_source():
+    index = build_index(ENTRIES)
+
+    assert index[("kitsu", "50048")].imdb_id == "tt41278636"
+    assert index[("mal", "62080")].imdb_id == "tt41278636"
+    assert index[("anilist", "196219")].imdb_id == "tt41278636"
+    assert index[("anidb", "18923")].imdb_id == "tt41278636"
+
+
+def test_index_skips_entries_without_imdb_id():
+    index = build_index(ENTRIES)
+    assert ("kitsu", "99999") not in index
+
+
+def test_index_keeps_season_and_offset():
+    index = build_index(ENTRIES)
+
+    # TVDB szerint a 2. évad, eltolás nélkül. A 28-as eltolás a TMDB
+    # számozáshoz tartozik (1. évad), a kettő nem keverhető.
+    frieren = index[("kitsu", "49240")]
+    assert frieren.season == 2
+    assert frieren.episode_offset == 0
+
+    one_piece = index[("kitsu", "12")]
+    assert one_piece.season is None
+    assert one_piece.uses_absolute_numbering is True
+
+
+def test_season_and_offset_come_from_the_same_source():
+    """Csak TMDB számozás esetén az ahhoz tartozó eltolás érvényes."""
+    index = build_index(
+        [
+            {
+                "kitsu_id": 1,
+                "imdb_id": ["tt1"],
+                "season": {"tmdb": 1},
+                "episode_offset": {"tmdb": 28},
+            }
+        ]
+    )
+
+    mapping = index[("kitsu", "1")]
+    assert mapping.season == 1
+    assert mapping.episode_offset == 28
+
+
+def test_index_tolerates_garbage_entries():
+    assert build_index([{}, {"imdb_id": []}, {"imdb_id": "nem-tt"}]) == {}
+
+
+# ──────────────────────────────────────────────
+# Feloldás
+# ──────────────────────────────────────────────
+
+
+def test_resolves_single_season_anime(resolver):
+    resolved = asyncio.run(resolver.resolve("kitsu", "50048", 8))
+
+    assert resolved == ImdbInfo(
+        imdb_id="tt41278636",
+        series_info=SeriesInfo(season=1, episode=8),
+    )
+
+
+def test_resolves_second_season_entry_to_its_own_season(resolver):
+    """A Kitsu külön bejegyzést ad a 2. évadnak, 1-től induló sorszámmal."""
+    resolved = asyncio.run(resolver.resolve("kitsu", "49240", 5))
+
+    assert resolved is not None
+    assert resolved.imdb_id == "tt22248376"
+    assert resolved.series_info == SeriesInfo(season=2, episode=5)
+
+
+def test_resolves_absolute_numbering_via_season_map(resolver):
+    """One Piece: a Kitsu bejegyzés folytatólagos sorszámot használ."""
+    resolved = asyncio.run(resolver.resolve("kitsu", "12", 1174))
+
+    assert resolved is not None
+    assert resolved.imdb_id == "tt0388629"
+    assert resolved.series_info == SeriesInfo(season=23, episode=20)
+
+
+def test_resolves_by_mal_and_anilist(resolver):
+    for source, external_id in (("mal", "62080"), ("anilist", "196219")):
+        resolved = asyncio.run(resolver.resolve(source, external_id, 1))
+        assert resolved is not None, source
+        assert resolved.imdb_id == "tt41278636"
+
+
+def test_resolve_without_episode_returns_plain_imdb_id(resolver):
+    resolved = asyncio.run(resolver.resolve("kitsu", "50048"))
+
+    assert resolved == ImdbInfo(imdb_id="tt41278636")
+
+
+def test_unknown_id_resolves_to_none(resolver):
+    assert asyncio.run(resolver.resolve("kitsu", "1234567", 1)) is None
+
+
+def test_unknown_source_resolves_to_none(resolver):
+    assert asyncio.run(resolver.resolve("tvdb", "12345", 1)) is None
+
+
+def test_missing_mapping_data_does_not_raise():
+    """Ha az adathalmaz nem tölthető le, a feloldás csendben None-t ad."""
+    empty = AnimeIdResolver()
+    empty._index = {}
+
+    assert asyncio.run(empty.resolve("kitsu", "50048", 8)) is None
+
+
+# ──────────────────────────────────────────────
+# Stream azonosító és manifest
+# ──────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("value", "source", "external_id", "episode"),
+    [
+        ("kitsu:50048:8", "kitsu", "50048", 8),
+        ("mal:62080:12", "mal", "62080", 12),
+        ("anilist:196219:1", "anilist", "196219", 1),
+        ("anidb:18923:3", "anidb", "18923", 3),
+        ("kitsu:50048", "kitsu", "50048", None),
+    ],
+)
+def test_parses_external_stream_ids(value, source, external_id, episode):
+    parsed = parse_stream_id(value)
+
+    assert isinstance(parsed, ExternalStreamId)
+    assert parsed.type is StreamIdType.EXTERNAL
+    assert parsed.source == source
+    assert parsed.external_id == external_id
+    assert parsed.episode == episode
+
+
+def test_parses_external_id_with_season_and_episode():
+    parsed = parse_stream_id("kitsu:50048:2:5")
+
+    assert isinstance(parsed, ExternalStreamId)
+    assert parsed.season == 2
+    assert parsed.episode == 5
+
+
+def test_imdb_ids_are_still_parsed_as_before():
+    parsed = parse_stream_id("tt41278636:1:8")
+
+    assert isinstance(parsed, ImdbStreamId)
+    assert parsed.imdb_id == "tt41278636"
+    assert parsed.series_info == SeriesInfo(season=1, episode=8)
+
+
+def test_anime_is_a_supported_content_type():
+    assert ContentType.ANIME.value == "anime"
+    assert MediaType.ANIME.value == "anime"
+
+
+def test_external_sources_match_anime_kitsu_prefixes():
+    """Az Anime Kitsu addon `idPrefixes` értékei."""
+    assert set(EXTERNAL_ID_SOURCES) == {"kitsu", "mal", "anilist", "anidb"}
+
+
+def test_registry_dispatches_to_the_registered_resolver():
+    async def fake(source, external_id, episode):
+        return ImdbInfo(imdb_id="tt111") if source == "kitsu" else None
+
+    register_external_id_resolver(fake)
+    try:
+        assert has_external_id_resolver() is True
+
+        resolved = asyncio.run(resolve_external_id("kitsu", "1", 1))
+        assert resolved is not None
+        assert resolved.imdb_id == "tt111"
+
+        assert asyncio.run(resolve_external_id("mal", "1", 1)) is None
+    finally:
+        unregister_external_id_resolver(fake)
+
+
+def test_registry_survives_a_failing_resolver():
+    async def broken(source, external_id, episode):
+        raise RuntimeError("hiba")
+
+    async def working(source, external_id, episode):
+        return ImdbInfo(imdb_id="tt222")
+
+    register_external_id_resolver(broken)
+    register_external_id_resolver(working)
+    try:
+        resolved = asyncio.run(resolve_external_id("kitsu", "1", 1))
+        assert resolved is not None
+        assert resolved.imdb_id == "tt222"
+    finally:
+        unregister_external_id_resolver(broken)
+        unregister_external_id_resolver(working)

@@ -1,5 +1,10 @@
 import re
 
+from app.common.external_ids import (
+    EXTERNAL_ID_SOURCES,
+    has_external_id_resolver,
+    resolve_external_id,
+)
 from app.config import NodeEnv, config
 from app.modules.settings.service import SettingsService
 from app.modules.stremio.constants import (
@@ -12,6 +17,7 @@ from app.modules.stremio.enums import (
     ShortManifestResource,
 )
 from app.modules.stremio.schemas import (
+    ExternalStreamId,
     Manifest,
     ManifestBehaviorHints,
     ManifestCatalog,
@@ -74,8 +80,14 @@ class StremioService:
                 ShortManifestResource.CATALOG,
                 ShortManifestResource.META,
             ],
-            types=[ContentType.MOVIE, ContentType.SERIES],
-            id_prefixes=["tt", ADDON_APP_PREFIX_ID],
+            types=[ContentType.MOVIE, ContentType.SERIES, ContentType.ANIME],
+            # Az anime katalógusok (Anime Kitsu és társai) saját azonosítót
+            # használnak; ezeket csak akkor hirdetjük meg, ha van feloldójuk.
+            id_prefixes=[
+                "tt",
+                ADDON_APP_PREFIX_ID,
+                *(EXTERNAL_ID_SOURCES if has_external_id_resolver() else ()),
+            ],
             catalogs=catalogs,
             behavior_hints=ManifestBehaviorHints(
                 configurable=True,
@@ -102,11 +114,28 @@ class StremioService:
                 for torrent_stream in torrent_streams
             ]
 
+        # Külső (anime) azonosító feloldása IMDb azonosítóra
+        if isinstance(parsed_id, ExternalStreamId):
+            resolved = await resolve_external_id(
+                parsed_id.source,
+                parsed_id.external_id,
+                parsed_id.episode,
+            )
+
+            if resolved is None:
+                return []
+
+            imdb_id = resolved.imdb_id
+            series_info = resolved.series_info
+        else:
+            imdb_id = parsed_id.imdb_id
+            series_info = parsed_id.series_info
+
         # IMDb alapú stream lekérdezés kereséssel és feloldással
         torrent_streams, errors = await self._torrent_streams_service.find_by_imdb(
             user=user,
-            imdb_id=parsed_id.imdb_id,
-            series=parsed_id.series_info,
+            imdb_id=imdb_id,
+            series=series_info,
         )
 
         stremio_streams = [

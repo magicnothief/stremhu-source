@@ -4,6 +4,7 @@ import humanize
 from sqlalchemy.orm import Session
 
 from app.common.schemas.internal import SeriesInfo
+from app.common.series_context import series_context
 from app.modules.attributes.models import AttributeModel
 from app.modules.preferences.service import PreferencesService
 from app.modules.settings.service import SettingsService
@@ -39,10 +40,13 @@ class TorrentStreamsService:
         imdb_id: str,
         series: SeriesInfo | None = None,
     ) -> tuple[list[TorrentStream], list[str]]:
-        (
-            torrent_sources,
-            indexer_errors,
-        ) = await self._torrent_source_provider_service.find_by_imdb_id(imdb_id)
+        # A kért évad/epizód elérhetővé tétele a providerek számára. Aki nem
+        # olvassa (a legtöbb indexer), annak a működése változatlan.
+        with series_context(series):
+            (
+                torrent_sources,
+                indexer_errors,
+            ) = await self._torrent_source_provider_service.find_by_imdb_id(imdb_id)
 
         app_url = await asyncio.to_thread(self._settings_service.get_app_url)
 

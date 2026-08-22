@@ -4,6 +4,7 @@ from typing import cast, overload
 
 from app.common.keyed_lock import KeyedLock
 from app.common.logger import logger
+from app.common.series_context import get_series_context
 from app.modules.indexers.schemas.internal import IndexerTorrent
 from app.modules.indexers.service import IndexersService
 from app.modules.torrent_files.exceptions import InvalidTorrentFileException
@@ -36,7 +37,13 @@ class TorrentSourceProviderService:
         self,
         imdb_id: str,
     ) -> tuple[list[TorrentSource], list[str]]:
+        # Ha a providerek epizódra szűkítve keresnek, két különböző epizód
+        # kérése nem vonható össze egyetlen taszkba.
+        series = get_series_context()
         task_key = f"imdb:{imdb_id}"
+        if series is not None:
+            task_key = f"{task_key}:{series.season}:{series.episode}"
+
         if task_key in _ongoing_tasks:
             result = await _ongoing_tasks[task_key]
             return cast(tuple[list[TorrentSource], list[str]], result)

@@ -1,0 +1,230 @@
+"""
+Címnormalizálás és -egyeztetés.
+
+A Nyaa találatok címe és a metaadat szolgáltatóktól kapott cím ritkán egyezik
+karakterre: "Frieren: Beyond Journey's End" vs "Frieren Beyond Journeys End",
+"DAN DA DAN" vs "Dandadan", "SPY x FAMILY" vs "SPY×FAMILY".
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from difflib import SequenceMatcher
+
+_SEASON_NOISE_RE = re.compile(
+    r"\b(?:season\s*\d{1,2}|s\d{1,2}|\d{1,2}(?:st|nd|rd|th)\s+season|"
+    r"part\s*\d{1,2}|cour\s*\d{1,2}|final\s+season)\b",
+    re.IGNORECASE,
+)
+
+_PUNCTUATION_RE = re.compile(r"[^\w\s]", re.UNICODE)
+_WHITESPACE_RE = re.compile(r"\s+")
+
+_CHARACTER_ALIASES = {
+    "×": "x",
+    "✕": "x",
+    "＆": "&",
+    "’": "'",
+    "‘": "'",
+    "“": '"',
+    "”": '"',
+    "–": "-",
+    "—": "-",
+    "～": "~",
+    "・": " ",
+    "　": " ",
+}
+
+# Gyakori, jelentés nélküli töltelékszavak a normalizált összevetéshez
+_STOP_TOKENS = frozenset({"the", "a", "an"})
+
+
+def normalize_title(text: str) -> str:
+    """Kisbetűs, írásjel nélküli alak az összevetéshez."""
+    if not text:
+        return ""
+
+    normalized = unicodedata.normalize("NFKC", text)
+    for source, target in _CHARACTER_ALIASES.items():
+        normalized = normalized.replace(source, target)
+
+    normalized = normalized.lower()
+    normalized = _PUNCTUATION_RE.sub(" ", normalized)
+    normalized = _WHITESPACE_RE.sub(" ", normalized)
+    return normalized.strip()
+
+
+def normalize_for_matching(text: str) -> str:
+    """Normalizálás az évad-jelölések eltávolításával."""
+    return normalize_title(_SEASON_NOISE_RE.sub(" ", text or ""))
+
+
+def title_tokens(text: str) -> tuple[str, ...]:
+    return tuple(
+        token
+        for token in normalize_for_matching(text).split()
+        if token and token not in _STOP_TOKENS
+    )
+
+
+def _squash(text: str) -> str:
+    """Szóközök nélküli alak: 'dan da dan' -> 'dandadan'."""
+    return normalize_for_matching(text).replace(" ", "")
+
+
+def similarity(left: str, right: str) -> float:
+    """0.0 - 1.0 közötti hasonlóság két cím között."""
+    left_normalized = normalize_for_matching(left)
+    right_normalized = normalize_for_matching(right)
+
+    if not left_normalized or not right_normalized:
+        return 0.0
+
+    if left_normalized == right_normalized:
+        return 1.0
+
+    left_squashed, right_squashed = _squash(left), _squash(right)
+    if left_squashed == right_squashed:
+        return 0.98
+
+    # A kiadás címét gyakran az epizód címe követi, a szóhasználat pedig
+    # eltérhet ("DAN DA DAN ..." vs "Dandadan"), ezért a szóközök nélküli
+    # alakon előtag-egyezést is nézünk.
+    shorter_squashed, longer_squashed = sorted((left_squashed, right_squashed), key=len)
+    if len(shorter_squashed) >= 6 and longer_squashed.startswith(shorter_squashed):
+        return 0.93
+
+    left_tokens = title_tokens(left)
+    right_tokens = title_tokens(right)
+
+    if left_tokens and right_tokens:
+        shorter, longer = sorted((left_tokens, right_tokens), key=len)
+        # A rövidebb cím a hosszabb elejét adja (a kiadás címe után gyakran
+        # az epizód címe következik)
+        if longer[: len(shorter)] == shorter:
+            return 0.95
+
+        overlap = len(set(shorter) & set(longer))
+        containment = overlap / len(shorter)
+        if containment >= 0.999:
+            return 0.9
+        if containment > 0:
+            return max(0.5 * containment, _ratio(left_squashed, right_squashed))
+
+    return _ratio(left_squashed, right_squashed)
+
+
+def _ratio(left: str, right: str) -> float:
+    return SequenceMatcher(None, left, right).ratio()
+
+
+def best_similarity(candidates: tuple[str, ...], known: tuple[str, ...]) -> float:
+    """A legjobb egyezés a kiadás címei és az ismert címek között."""
+    best = 0.0
+    for candidate in candidates:
+        for reference in known:
+            score = similarity(candidate, reference)
+            if score > best:
+                best = score
+                if best >= 1.0:
+                    return best
+    return best
+
+
+def matches_any(
+    candidates: tuple[str, ...],
+    known: tuple[str, ...],
+    threshold: float = 0.85,
+) -> bool:
+    if not known:
+        return False
+    return best_similarity(candidates, known) >= threshold
+
+
+_QUERY_NOISE_RE = re.compile(r"['’]", re.UNICODE)
+_MAX_QUERIES = 4
+_SHORT_QUERY_TOKENS = 3
+
+
+def build_search_queries(titles: tuple[str, ...]) -> tuple[str, ...]:
+    """
+    Keresőkifejezések összeállítása a feloldott címekből.
+
+    A Nyaa kereső az összes szóra egyszerre illeszt, ezért a hosszú címekből
+    egy rövidített változatot is felveszünk - így a "Sousou no Frieren" és a
+    "Frieren: Beyond Journey's End" alakot is megtaláljuk.
+    """
+    queries: list[str] = []
+    seen: set[str] = set()
+
+    def add(value: str) -> None:
+        cleaned = value.strip()
+        if not cleaned or cleaned.lower() in seen:
+            return
+        seen.add(cleaned.lower())
+        queries.append(cleaned)
+
+    for title in titles:
+        normalized = normalize_title(_QUERY_NOISE_RE.sub("", title))
+        if not normalized:
+            continue
+
+        add(normalized)
+
+        tokens = normalized.split()
+        if len(tokens) > _SHORT_QUERY_TOKENS:
+            add(" ".join(tokens[:_SHORT_QUERY_TOKENS]))
+
+        if len(queries) >= _MAX_QUERIES:
+            break
+
+    return tuple(queries[:_MAX_QUERIES])
+
+
+_MAX_EPISODE_QUERIES = 6
+_TARGETED_TITLE_COUNT = 2
+
+
+def build_episode_queries(
+    titles: tuple[str, ...],
+    season: int,
+    episode: int,
+    absolute: int | None = None,
+) -> tuple[str, ...]:
+    """
+    Egy konkrét epizódra szűkített keresőkifejezések.
+
+    Hosszú sorozatoknál (One Piece) a puszta címre keresve csak a legfrissebb
+    részek jönnek vissza, ezért a sorszámot is beletesszük a lekérdezésbe.
+    A kiadók két írásmódot használnak - folytatólagos sorszámot ("- 1174") és
+    évad/epizód alakot ("S23E20") -, ezért mindkettőre keresünk.
+
+    A lista végén marad egy tág lekérdezés is, mert a csomagok (batch, évad
+    pack) nevében nincs benne az epizódszám.
+    """
+    base = build_search_queries(titles)
+    if not base:
+        return ()
+
+    queries: list[str] = []
+    seen: set[str] = set()
+
+    def add(value: str) -> None:
+        cleaned = value.strip()
+        if cleaned and cleaned.lower() not in seen:
+            seen.add(cleaned.lower())
+            queries.append(cleaned)
+
+    for title in base[:_TARGETED_TITLE_COUNT]:
+        if absolute:
+            add(f"{title} {absolute:02d}")
+        add(f"{title} s{season:02d}e{episode:02d}")
+
+    # Tág lekérdezés a csomagokhoz. A régebbi részek jellemzően csak batch
+    # csomagban érhetők el, amit a puszta címre keresve nem találnánk meg, mert
+    # a Nyaa a legfrissebb találatokat adja vissza elsőként.
+    add(base[0])
+    add(f"{base[0]} batch")
+
+    return tuple(queries[:_MAX_EPISODE_QUERIES])
