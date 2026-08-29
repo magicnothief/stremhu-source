@@ -3,7 +3,7 @@ Külső (nem IMDb) tartalomazonosítók feloldása.
 
 A Stremio / Nuvio anime katalógusai (pl. Anime Kitsu) nem IMDb azonosítót
 használnak, hanem sajátot: `kitsu:50048:8`, `mal:62080:8`, `anilist:...`,
-`anidb:...`. A StremHU keresési lánca viszont IMDb azonosítóra épül.
+`anidb:...`, `simkl:...`. A StremHU keresési lánca viszont IMDb azonosítóra épül.
 
 Ez a modul egy regisztrációs pontot ad: egy provider bejegyezhet feloldót,
 ami a külső azonosítót IMDb azonosítóra és évad/epizód párra fordítja. Ha
@@ -21,7 +21,13 @@ from app.common.schemas.internal import ImdbInfo
 logger = logging.getLogger(__name__)
 
 # A támogatott külső azonosító-források (a Stremio addonok `idPrefixes` értékei)
-EXTERNAL_ID_SOURCES: tuple[str, ...] = ("kitsu", "mal", "anilist", "anidb")
+EXTERNAL_ID_SOURCES: tuple[str, ...] = (
+    "kitsu",
+    "mal",
+    "anilist",
+    "anidb",
+    "simkl",
+)
 
 # (forrás, azonosító, epizód) -> ImdbInfo | None
 ExternalIdResolver = Callable[[str, str, "int | None"], Awaitable["ImdbInfo | None"]]

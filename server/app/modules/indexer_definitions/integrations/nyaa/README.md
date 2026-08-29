@@ -273,7 +273,7 @@ módosítást. Mindkettő alkalmazva van ebben a munkapéldányban:
 | `0002-absolute-episode-matching.patch` | `torrent_streams/utils/stream_file_resolver.py`, `torrent_streams/schemas.py` | epizód-illesztő horog |
 | `0003-series-context.patch` | `common/series_context.py` (új), `torrent_streams/service.py`, `torrent_source_provider/service.py` | kért évad/epizód eljuttatása a providerekhez |
 | `0004-provider-seed-registration.patch` | `sync.py` | a providerek felderítése a seed szinkronizálás elé kerül, hogy saját preferenciát/attribútumot regisztrálhassanak |
-| `0005-anime-catalog-ids.patch` | `common/external_ids.py` (új), `stremio/enums.py`, `stremio/schemas.py`, `stremio/utils.py`, `stremio/service.py` | anime katalógusok (`anime` típus + `kitsu:`/`mal:`/`anilist:`/`anidb:` azonosítók) támogatása |
+| `0005-anime-catalog-ids.patch` | `common/external_ids.py` (új), `stremio/enums.py`, `stremio/schemas.py`, `stremio/utils.py`, `stremio/service.py` | anime katalógusok (`anime` típus + `kitsu:`/`mal:`/`anilist:`/`anidb:`/`simkl:` azonosítók) támogatása |
 
 Visszavonás:
 
@@ -301,7 +301,7 @@ IMDb azonosítót használnak:
 
 ```
 types:      ["anime", "movie", "series"]
-idPrefixes: ["kitsu", "mal", "anilist", "anidb"]
+idPrefixes: ["kitsu", "mal", "anilist", "anidb", "simkl"]
 ```
 
 A StremHU addon eredetileg csak a `movie` / `series` típust és a `tt` előtagot
@@ -318,7 +318,7 @@ A `0005-anime-catalog-ids.patch` ezt oldja meg:
 
 A feloldást a provider `anime_ids.py` modulja végzi a
 [Fribb/anime-lists](https://github.com/Fribb/anime-lists) adathalmaz alapján,
-ami a kitsu / mal / anilist / anidb azonosítók mellett tartalmazza az IMDb
+ami a kitsu / mal / anilist / anidb / simkl azonosítók mellett tartalmazza az IMDb
 azonosítót, az évadot és az epizód-eltolást. Az adathalmaz a data könyvtárba
 kerül (`nyaa-anime-ids.json`, ~6 MB), és hetente frissül.
 
@@ -350,7 +350,7 @@ A manifest által meghirdetett típusok és azonosító-előtagok:
 
 ```
 types:      ["movie", "series", "anime"]
-idPrefixes: ["tt", "stremhu-source:", "kitsu", "mal", "anilist", "anidb"]
+idPrefixes: ["tt", "stremhu-source:", "kitsu", "mal", "anilist", "anidb", "simkl"]
 ```
 
 A Nuvio nem külön kódútvonal: ugyanazokat a `StremioStream` objektumokat kapja,

@@ -35,6 +35,7 @@ ENTRIES = [
         "mal_id": 62080,
         "anilist_id": 196219,
         "anidb_id": 18923,
+        "simkl_id": 2838530,
         "imdb_id": ["tt41278636"],
         "season": {"tvdb": 1},
         "episode_offset": None,
@@ -45,6 +46,7 @@ ENTRIES = [
         "kitsu_id": 49240,
         "mal_id": 59978,
         "anilist_id": 182255,
+        "simkl_id": 2595284,
         "imdb_id": ["tt22248376"],
         "season": {"tvdb": 2, "tmdb": 1},
         "episode_offset": {"tmdb": 28},
@@ -54,6 +56,7 @@ ENTRIES = [
         "type": "TV",
         "kitsu_id": 12,
         "mal_id": 21,
+        "simkl_id": 38636,
         "imdb_id": ["tt0388629"],
         "season": None,
         "episode_offset": None,
@@ -93,6 +96,7 @@ def test_index_maps_every_source():
     assert index[("mal", "62080")].imdb_id == "tt41278636"
     assert index[("anilist", "196219")].imdb_id == "tt41278636"
     assert index[("anidb", "18923")].imdb_id == "tt41278636"
+    assert index[("simkl", "2838530")].imdb_id == "tt41278636"
 
 
 def test_index_skips_entries_without_imdb_id():
@@ -168,8 +172,13 @@ def test_resolves_absolute_numbering_via_season_map(resolver):
     assert resolved.series_info == SeriesInfo(season=23, episode=20)
 
 
-def test_resolves_by_mal_and_anilist(resolver):
-    for source, external_id in (("mal", "62080"), ("anilist", "196219")):
+def test_resolves_by_mal_anilist_and_simkl(resolver):
+    """Az AniSync és társai nem csak Kitsu azonosítót küldenek."""
+    for source, external_id in (
+        ("mal", "62080"),
+        ("anilist", "196219"),
+        ("simkl", "2838530"),
+    ):
         resolved = asyncio.run(resolver.resolve(source, external_id, 1))
         assert resolved is not None, source
         assert resolved.imdb_id == "tt41278636"
@@ -209,6 +218,7 @@ def test_missing_mapping_data_does_not_raise():
         ("mal:62080:12", "mal", "62080", 12),
         ("anilist:196219:1", "anilist", "196219", 1),
         ("anidb:18923:3", "anidb", "18923", 3),
+        ("simkl:2838530:8", "simkl", "2838530", 8),
         ("kitsu:50048", "kitsu", "50048", None),
     ],
 )
@@ -243,9 +253,18 @@ def test_anime_is_a_supported_content_type():
     assert MediaType.ANIME.value == "anime"
 
 
-def test_external_sources_match_anime_kitsu_prefixes():
-    """Az Anime Kitsu addon `idPrefixes` értékei."""
-    assert set(EXTERNAL_ID_SOURCES) == {"kitsu", "mal", "anilist", "anidb"}
+def test_external_sources_match_anime_catalog_prefixes():
+    """Az Anime Kitsu (`kitsu`) és az AniSync (`kitsu`/`mal`/`anilist`/`simkl`)
+    addonok `idPrefixes` értékeit is le kell fednünk, különben a StremHU meg
+    sem jelenik forrásként az adott anime oldalán."""
+    assert set(EXTERNAL_ID_SOURCES) == {
+        "kitsu",
+        "mal",
+        "anilist",
+        "anidb",
+        "simkl",
+    }
+    assert {"kitsu", "mal", "anilist", "simkl"} <= set(EXTERNAL_ID_SOURCES)
 
 
 def test_registry_dispatches_to_the_registered_resolver():

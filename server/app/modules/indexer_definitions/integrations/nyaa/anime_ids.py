@@ -6,8 +6,8 @@ küldenek: `kitsu:50048:8`. Ahhoz, hogy a StremHU meglévő, IMDb-alapú keresé
 lánca működjön, ezeket le kell fordítani.
 
 A leképezést a Fribb/anime-lists nyilvános adathalmaza adja, ami a
-kitsu / mal / anilist / anidb azonosítók mellett tartalmazza az IMDb
-azonosítót, az évadot és az epizód-eltolást is.
+kitsu / mal / anilist / anidb / simkl azonosítók mellett tartalmazza az
+IMDb azonosítót, az évadot és az epizód-eltolást is.
 
 Az adathalmaz ~6 MB, ezért a data könyvtárba mentjük, és csak ritkán frissítjük.
 Betöltéskor egy tömör indexet építünk belőle, a nyers JSON nem marad memóriában.
@@ -41,6 +41,7 @@ _SOURCE_KEYS: dict[str, str] = {
     "mal": "mal_id",
     "anilist": "anilist_id",
     "anidb": "anidb_id",
+    "simkl": "simkl_id",
 }
 
 
@@ -149,7 +150,7 @@ def build_index(entries: list[dict[str, Any]]) -> dict[tuple[str, str], AnimeMap
 
 
 class AnimeIdResolver:
-    """Kitsu / MAL / AniList / AniDB azonosító -> IMDb azonosító + évad/epizód."""
+    """Kitsu / MAL / AniList / AniDB / Simkl azonosító -> IMDb + évad/epizód."""
 
     def __init__(
         self,
