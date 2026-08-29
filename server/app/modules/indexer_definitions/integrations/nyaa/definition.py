@@ -122,7 +122,10 @@ class NyaaIndexerDefinitionBase(BaseIndexerDefinition):
 
         # Anime katalógusok (Anime Kitsu és társai) azonosítóinak feloldása
         # IMDb azonosítóra, hogy a teljes keresési lánc működjön.
-        self._anime_ids = AnimeIdResolver(season_map_provider=self._season_map_for)
+        self._anime_ids = AnimeIdResolver(
+            season_map_provider=self._season_map_for,
+            settings=self._settings,
+        )
         register_external_id_resolver(self._anime_ids.resolve)
 
     # --- Alap tulajdonságok ---
@@ -525,5 +528,6 @@ class NyaaIndexerDefinitionBase(BaseIndexerDefinition):
 
     async def close(self) -> None:
         unregister_external_id_resolver(self._anime_ids.resolve)
+        await self._anime_ids.close()
         await self._metadata.close()
         await super().close()

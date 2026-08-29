@@ -20,9 +20,11 @@ from app.common.external_ids import (
 from app.common.schemas.internal import ImdbInfo, SeriesInfo
 from app.modules.indexer_definitions.integrations.nyaa.anime_ids import (
     AnimeIdResolver,
+    build_fallback_index,
     build_index,
 )
 from app.modules.indexer_definitions.integrations.nyaa.numbering import SeasonMap
+from app.modules.indexer_definitions.integrations.nyaa.settings import NyaaSettings
 from app.modules.stremio.enums import ContentType, MediaType, StreamIdType
 from app.modules.stremio.schemas import ExternalStreamId, ImdbStreamId
 from app.modules.stremio.utils import parse_stream_id
@@ -67,6 +69,24 @@ ENTRIES = [
         "kitsu_id": 99999,
         "imdb_id": None,
     },
+    {
+        # Frissen indult 2. évad (mint a Hell Mode S2): csak MAL/AniList/Kitsu
+        # azonosítója van, IMDb leképezése még nincs
+        "type": "TV",
+        "kitsu_id": 50760,
+        "mal_id": 63817,
+        "anilist_id": 209983,
+        "imdb_id": None,
+    },
+    {
+        # A fenti évad előzménye, ez már leképezhető
+        "type": "TV",
+        "kitsu_id": 50444,
+        "mal_id": 60460,
+        "anilist_id": 185262,
+        "imdb_id": ["tt38646634"],
+        "season": {"tvdb": 1, "tmdb": 1},
+    },
 ]
 
 ONE_PIECE_SEASONS = SeasonMap(
@@ -74,13 +94,24 @@ ONE_PIECE_SEASONS = SeasonMap(
 )
 
 
+HELL_MODE_SEASONS = SeasonMap(counts=((1, 12), (2, 13)))
+
+
 @pytest.fixture
 def resolver() -> AnimeIdResolver:
     async def season_map_provider(imdb_id: str) -> SeasonMap:
-        return ONE_PIECE_SEASONS if imdb_id == "tt0388629" else SeasonMap()
+        if imdb_id == "tt0388629":
+            return ONE_PIECE_SEASONS
+        if imdb_id == "tt38646634":
+            return HELL_MODE_SEASONS
+        return SeasonMap()
 
-    instance = AnimeIdResolver(season_map_provider=season_map_provider)
+    instance = AnimeIdResolver(
+        season_map_provider=season_map_provider,
+        settings=NyaaSettings(),
+    )
     instance._index = build_index(ENTRIES)
+    instance._fallback_index = build_fallback_index(ENTRIES)
     return instance
 
 
@@ -300,3 +331,111 @@ def test_registry_survives_a_failing_resolver():
     finally:
         unregister_external_id_resolver(broken)
         unregister_external_id_resolver(working)
+
+
+# ──────────────────────────────────────────────
+# Előzmény (prequel) lánc
+# ──────────────────────────────────────────────
+
+
+def _with_prequels(resolver, chain: dict[int, int | None]):
+    """Az AniList hívás helyettesítése egy előre megadott előzmény-lánccal."""
+
+    async def fake_fetch(anilist_id: int) -> int | None:
+        return chain.get(anilist_id)
+
+    resolver._fetch_prequel = fake_fetch
+    return resolver
+
+
+def test_fallback_index_holds_entries_without_imdb_id():
+    """Az IMDb nélküli bejegyzések minden azonosítójukkal elérhetők maradnak."""
+    fallback = build_fallback_index(ENTRIES)
+
+    assert fallback[("kitsu", "50760")] == 209983
+    assert fallback[("mal", "63817")] == 209983
+    assert fallback[("anilist", "209983")] == 209983
+
+    # A leképezhető bejegyzések nem kerülnek ide
+    assert ("kitsu", "50048") not in fallback
+
+
+@pytest.mark.parametrize(
+    ("source", "external_id"),
+    [("kitsu", "50760"), ("mal", "63817"), ("anilist", "209983")],
+)
+def test_resolves_a_new_season_through_its_prequel(resolver, source, external_id):
+    """
+    A frissen indult évadnak (Hell Mode S2) még nincs IMDb leképezése, de az
+    előzménye az `tt38646634` 1. évada - így ez a 2. évad.
+    """
+    _with_prequels(resolver, {209983: 185262})
+
+    resolved = asyncio.run(resolver.resolve(source, external_id, 5))
+
+    assert resolved == ImdbInfo(
+        imdb_id="tt38646634",
+        series_info=SeriesInfo(season=2, episode=5),
+    )
+
+
+def test_prequel_chain_counts_every_step(resolver):
+    """
+    Két lépés visszafelé két évadot jelent. A lánc közbenső tagja lehet olyan
+    bejegyzés is, aminek szintén nincs IMDb leképezése.
+    """
+    resolver._fallback_index[("mal", "99001")] = 999001
+    # 999001 -> 999002 (nincs leképezve) -> anilist 182255 (Frieren 2. évad)
+    _with_prequels(resolver, {999001: 999002, 999002: 182255})
+
+    resolved = asyncio.run(resolver.resolve("mal", "99001", 3))
+
+    assert resolved is not None
+    assert resolved.imdb_id == "tt22248376"
+    assert resolved.series_info == SeriesInfo(season=4, episode=3)
+
+
+def test_prequel_is_ignored_for_absolute_numbering(resolver):
+    """
+    Folytatólagos sorszámozású sorozatnál (One Piece) az "évad + n" ugrás
+    értelmetlen, ezért inkább nem tippelünk.
+    """
+    resolver._fallback_index[("mal", "99002")] = 999002
+    _with_prequels(resolver, {999002: 21})
+    resolver._index[("anilist", "21")] = resolver._index[("kitsu", "12")]
+
+    assert asyncio.run(resolver.resolve("mal", "99002", 3)) is None
+
+
+def test_prequel_is_rejected_when_the_season_does_not_exist(resolver):
+    """Ha a Cinemeta nem ismeri a kiszámolt évadot, nem erőltetjük."""
+    resolver._fallback_index[("mal", "99003")] = 999003
+    # Négy lépés a Hell Mode 1. évadától -> 5. évad, ami nem létezik
+    _with_prequels(
+        resolver,
+        {999003: 999004, 999004: 999005, 999005: 999006, 999006: 185262},
+    )
+
+    assert asyncio.run(resolver.resolve("mal", "99003", 1)) is None
+
+
+def test_prequel_chain_is_skipped_without_anilist(resolver):
+    resolver._settings = NyaaSettings(enable_anilist=False)
+    _with_prequels(resolver, {209983: 185262})
+
+    assert asyncio.run(resolver.resolve("kitsu", "50760", 5)) is None
+
+
+def test_direct_mapping_still_wins_over_the_prequel_chain(resolver):
+    """A meglévő leképezés elsőbbséget élvez, hálózati hívás nélkül."""
+
+    async def explode(anilist_id: int):
+        raise AssertionError("nem lett volna szabad az előzmény láncra lépni")
+
+    resolver._fetch_prequel = explode
+
+    resolved = asyncio.run(resolver.resolve("mal", "60460", 5))
+
+    assert resolved is not None
+    assert resolved.imdb_id == "tt38646634"
+    assert resolved.series_info == SeriesInfo(season=1, episode=5)
