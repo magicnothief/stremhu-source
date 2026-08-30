@@ -202,6 +202,38 @@ def build_fallback_index(entries: list[dict[str, Any]]) -> dict[tuple[str, str],
     return index
 
 
+def build_anilist_index(
+    entries: list[dict[str, Any]],
+) -> dict[str, dict[int | None, int]]:
+    """
+    IMDb azonosító -> {évad: AniList azonosító}.
+
+    A címeket az AniList keresője adja, ami a Cinemeta címét kapja meg. A
+    Cinemeta viszont a hosszú magánhangzókat gyakran másképp írja át, mint a
+    Nyaa kiadások ("Tomei" / "Toumei"), és ilyenkor az AniList sem ad
+    találatot. Ha ismerjük a bejegyzés AniList azonosítóját, az átírástól
+    függetlenül, pontosan lekérhetjük a címeket.
+    """
+    index: dict[str, dict[int | None, int]] = {}
+
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+
+        imdb_id = _first_imdb_id(entry.get("imdb_id"))
+        if not imdb_id:
+            continue
+
+        anilist_id = entry.get("anilist_id")
+        if not isinstance(anilist_id, int):
+            continue
+
+        season, _ = _season_and_offset(entry)
+        index.setdefault(imdb_id, {}).setdefault(season, anilist_id)
+
+    return index
+
+
 class AnimeIdResolver:
     """Kitsu / MAL / AniList / AniDB / Simkl azonosító -> IMDb + évad/epizód."""
 
@@ -213,6 +245,7 @@ class AnimeIdResolver:
     ):
         self._index: dict[tuple[str, str], AnimeMapping] | None = None
         self._fallback_index: dict[tuple[str, str], int] = {}
+        self._anilist_index: dict[str, dict[int | None, int]] = {}
         self._lock = asyncio.Lock()
         self._client = client
         self._season_map_provider = season_map_provider
@@ -237,6 +270,7 @@ class AnimeIdResolver:
 
             self._index = build_index(entries or [])
             self._fallback_index = build_fallback_index(entries or [])
+            self._anilist_index = build_anilist_index(entries or [])
 
             if self._index:
                 logger.info(
@@ -298,6 +332,35 @@ class AnimeIdResolver:
         finally:
             if owns_client:
                 await client.aclose()
+
+    async def anilist_id_for(self, imdb_id: str) -> int | None:
+        """
+        Az IMDb azonosítóhoz tartozó alapbejegyzés AniList azonosítója.
+
+        Szándékosan a legkorábbi évadot választjuk. A Nyaa kiadások a sorozat
+        alapcímét viselik ("Sousou no Frieren"), nem az évadét ("Sousou no
+        Frieren 2nd Season"), az évadot pedig a lekérdezés külön jelöli - a
+        évadcímre keresve a találatok nagy része kimaradna.
+
+        Így a válasz nem függ a kért évadtól, vagyis a címeket IMDb
+        azonosítónként gyorsítótárazni is biztonságos.
+        """
+        await self._load_index()
+
+        seasons = self._anilist_index.get(imdb_id)
+        if not seasons:
+            return None
+
+        # Folytatólagos sorszámozású bejegyzés: egyetlen azonosító fedi az
+        # egész sorozatot.
+        if None in seasons:
+            return seasons[None]
+
+        numbered = [season for season in seasons if season is not None]
+        if not numbered:
+            return None
+
+        return seasons[min(numbered)]
 
     async def lookup(self, source: str, external_id: str) -> AnimeMapping | None:
         index = await self._load_index()

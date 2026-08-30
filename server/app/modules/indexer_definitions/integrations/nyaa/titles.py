@@ -186,6 +186,30 @@ _MAX_EPISODE_QUERIES = 6
 _TARGETED_TITLE_COUNT = 2
 
 
+def _targeted_titles(titles: tuple[str, ...], limit: int) -> list[str]:
+    """
+    Címenként egy keresőkifejezés, a megadott darabszámig.
+
+    A `build_search_queries` egy hosszú címből két lekérdezést is készít (teljes
+    és rövidített), ezért a lista elejére nyúlva ugyanannak a címnek a két
+    változatát kapnánk. A kiadók viszont vagy a romaji, vagy az angol címet
+    használják, így az epizódra szűkített lekérdezéseket különböző címek között
+    osztjuk el.
+    """
+    result: list[str] = []
+
+    for title in titles:
+        normalized = normalize_title(_QUERY_NOISE_RE.sub("", title))
+        if not normalized or normalized in result:
+            continue
+
+        result.append(normalized)
+        if len(result) >= limit:
+            break
+
+    return result
+
+
 def build_episode_queries(
     titles: tuple[str, ...],
     season: int,
@@ -216,7 +240,7 @@ def build_episode_queries(
             seen.add(cleaned.lower())
             queries.append(cleaned)
 
-    for title in base[:_TARGETED_TITLE_COUNT]:
+    for title in _targeted_titles(titles, _TARGETED_TITLE_COUNT):
         if absolute:
             add(f"{title} {absolute:02d}")
         add(f"{title} s{season:02d}e{episode:02d}")
@@ -226,5 +250,12 @@ def build_episode_queries(
     # a Nyaa a legfrissebb találatokat adja vissza elsőként.
     add(base[0])
     add(f"{base[0]} batch")
+
+    # Ha maradt hely, a legvalószínűbb cím rövidített alakjával is próbálkozunk:
+    # a hosszú címeket a kiadók gyakran csonkolják.
+    for title in base[1:2]:
+        if absolute:
+            add(f"{title} {absolute:02d}")
+        add(f"{title} s{season:02d}e{episode:02d}")
 
     return tuple(queries[:_MAX_EPISODE_QUERIES])

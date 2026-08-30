@@ -18,8 +18,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeAlias
 
 import httpx
 
@@ -35,7 +36,20 @@ from app.modules.indexer_definitions.integrations.nyaa.titles import (
 
 logger = logging.getLogger("NyaaMetadata")
 
+# IMDb azonosító -> AniList azonosító. Az azonosító-feloldótól kapjuk meg, hogy
+# a címeket ne cím szerinti kereséssel kelljen megtalálni.
+AnilistIdProvider: TypeAlias = Callable[[str], Awaitable[int | None]]
+
 _MAX_TITLES = 6
+
+_ANILIST_BY_ID_QUERY = """
+query ($id: Int) {
+  Media(id: $id, type: ANIME) {
+    title { romaji english native }
+    synonyms
+  }
+}
+"""
 
 _ANILIST_QUERY = """
 query ($search: String) {
@@ -100,9 +114,11 @@ class MetadataResolver:
         self,
         settings: NyaaSettings,
         client: httpx.AsyncClient | None = None,
+        anilist_id_provider: AnilistIdProvider | None = None,
     ):
         self._settings = settings
         self._client = client
+        self._anilist_id_provider = anilist_id_provider
         self._owns_client = client is None
         self._cache: dict[str, tuple[float, AnimeMetadata]] = {}
         self._locks: dict[str, asyncio.Lock] = {}
@@ -150,19 +166,34 @@ class MetadataResolver:
 
         cinemeta = await self._fetch_cinemeta(imdb_id)
 
-        titles: list[str] = list(overrides)
+        cinemeta_titles: list[str] = []
         season_map = SeasonMap()
         kind = "unknown"
         year: int | None = None
 
         if cinemeta:
             kind = str(cinemeta.get("type") or "unknown")
-            titles.append(str(cinemeta.get("name") or ""))
+            cinemeta_titles.append(str(cinemeta.get("name") or ""))
             season_map = SeasonMap.from_videos(cinemeta.get("videos"))
             year = _parse_year(cinemeta.get("year") or cinemeta.get("releaseInfo"))
 
-        if self._settings.enable_anilist and titles:
-            titles.extend(await self._fetch_anilist_titles(titles[0]))
+        anilist_titles: list[str] = []
+
+        if self._settings.enable_anilist:
+            # A pontos AniList azonosítót részesítjük előnyben: a cím szerinti
+            # keresés elbukik, ha a Cinemeta más átírást használ, mint a Nyaa.
+            anilist_id = await self._known_anilist_id(imdb_id)
+
+            if anilist_id is not None:
+                anilist_titles = await self._fetch_anilist_titles_by_id(anilist_id)
+            elif cinemeta_titles:
+                anilist_titles = await self._fetch_anilist_titles(cinemeta_titles[0])
+
+        # A Nyaa kiadások túlnyomó része az AniList romaji címét használja, a
+        # Cinemeta viszont eltérő átírást adhat ("Tomei" / "Toumei"). Epizódra
+        # csak az első néhány címet szűkítjük, ezért az AniList címei előrébb
+        # kerülnek - különben a hibás átírásra keresnénk.
+        titles: list[str] = [*overrides, *anilist_titles, *cinemeta_titles]
 
         searchable = tuple(
             title for title in _unique_titles(titles) if _is_searchable(title)
@@ -212,27 +243,66 @@ class MetadataResolver:
 
         return None
 
-    async def _fetch_anilist_titles(self, search: str) -> list[str]:
+    async def _known_anilist_id(self, imdb_id: str) -> int | None:
+        """Az IMDb azonosítóhoz ismert AniList azonosító, ha van ilyen."""
+        if self._anilist_id_provider is None:
+            return None
+
+        try:
+            return await self._anilist_id_provider(imdb_id)
+        except Exception:
+            logger.exception("Nem sikerült AniList azonosítót feloldani.")
+            return None
+
+    async def _fetch_anilist_titles_by_id(self, anilist_id: int) -> list[str]:
+        """Címek lekérése pontos AniList azonosító alapján."""
+        payload = await self._post_anilist(_ANILIST_BY_ID_QUERY, {"id": anilist_id})
+        if payload is None:
+            return []
+
+        try:
+            media = payload["data"]["Media"]
+        except Exception:
+            return []
+
+        return _entry_titles(media or {})
+
+    async def _post_anilist(
+        self,
+        query: str,
+        variables: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """AniList GraphQL hívás. Hiba esetén `None`, a hívó ilyenkor kihagyja."""
         client = await self._get_client()
 
         try:
             response = await client.post(
                 self._settings.anilist_url,
-                json={"query": _ANILIST_QUERY, "variables": {"search": search}},
+                json={"query": query, "variables": variables},
                 headers={"Content-Type": "application/json"},
             )
         except (httpx.TimeoutException, httpx.TransportError) as error:
             logger.info("AniList nem érhető el: %s", error)
-            return []
+            return None
         except Exception:
             logger.exception("Váratlan AniList hiba.")
-            return []
+            return None
 
         if response.status_code != httpx.codes.OK:
+            return None
+
+        try:
+            return response.json()
+        except Exception:
+            return None
+
+    async def _fetch_anilist_titles(self, search: str) -> list[str]:
+        payload = await self._post_anilist(_ANILIST_QUERY, {"search": search})
+        if payload is None:
             return []
 
         try:
-            entries = response.json()["data"]["Page"]["media"] or []
+            entries = payload["data"]["Page"]["media"] or []
         except Exception:
             return []
 
@@ -240,19 +310,25 @@ class MetadataResolver:
         if best is None:
             return []
 
-        title = best.get("title") or {}
-        titles: list[str] = [
-            value
-            for value in (
-                title.get("romaji"),
-                title.get("english"),
-                title.get("native"),
-            )
-            if value
-        ]
-        titles.extend(str(value) for value in (best.get("synonyms") or [])[:2])
+        return _entry_titles(best)
 
-        return titles
+
+def _entry_titles(entry: dict[str, Any]) -> list[str]:
+    """Egy AniList bejegyzés kereshető címei: romaji, angol, natív, szinonimák."""
+    title = entry.get("title") or {}
+
+    titles: list[str] = [
+        value
+        for value in (
+            title.get("romaji"),
+            title.get("english"),
+            title.get("native"),
+        )
+        if value
+    ]
+    titles.extend(str(value) for value in (entry.get("synonyms") or [])[:2])
+
+    return titles
 
 
 def _best_anilist_entry(

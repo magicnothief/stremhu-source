@@ -20,6 +20,7 @@ from app.common.external_ids import (
 from app.common.schemas.internal import ImdbInfo, SeriesInfo
 from app.modules.indexer_definitions.integrations.nyaa.anime_ids import (
     AnimeIdResolver,
+    build_anilist_index,
     build_fallback_index,
     build_index,
 )
@@ -112,6 +113,7 @@ def resolver() -> AnimeIdResolver:
     )
     instance._index = build_index(ENTRIES)
     instance._fallback_index = build_fallback_index(ENTRIES)
+    instance._anilist_index = build_anilist_index(ENTRIES)
     return instance
 
 
@@ -439,3 +441,47 @@ def test_direct_mapping_still_wins_over_the_prequel_chain(resolver):
     assert resolved is not None
     assert resolved.imdb_id == "tt38646634"
     assert resolved.series_info == SeriesInfo(season=1, episode=5)
+
+
+# ──────────────────────────────────────────────
+# AniList azonosító visszakeresése IMDb alapján
+# ──────────────────────────────────────────────
+
+
+def test_anilist_index_maps_imdb_id_and_season():
+    index = build_anilist_index(ENTRIES)
+
+    assert index == {
+        "tt41278636": {1: 196219},
+        "tt22248376": {2: 182255},
+        "tt38646634": {1: 185262},
+    }
+
+
+def test_anilist_id_found_for_imdb_id(resolver):
+    assert asyncio.run(resolver.anilist_id_for("tt41278636")) == 196219
+
+
+def test_anilist_id_prefers_the_earliest_season(resolver):
+    """
+    A Nyaa kiadások a sorozat alapcímét viselik, nem az évadét, ezért a
+    legkorábbi évad bejegyzését választjuk - függetlenül a kért évadtól.
+    """
+    entries = [
+        {"anilist_id": 111, "imdb_id": ["tt9"], "season": {"tvdb": 1}},
+        {"anilist_id": 222, "imdb_id": ["tt9"], "season": {"tvdb": 2}},
+    ]
+    instance = AnimeIdResolver(settings=NyaaSettings())
+    instance._index = build_index(entries)
+    instance._anilist_index = build_anilist_index(entries)
+
+    assert asyncio.run(instance.anilist_id_for("tt9")) == 111
+
+
+def test_anilist_id_is_none_for_unknown_imdb_id(resolver):
+    assert asyncio.run(resolver.anilist_id_for("tt0000000")) is None
+
+
+def test_anilist_id_is_none_without_anilist_entry(resolver):
+    """A One Piece bejegyzésnek nincs AniList azonosítója."""
+    assert asyncio.run(resolver.anilist_id_for("tt0388629")) is None

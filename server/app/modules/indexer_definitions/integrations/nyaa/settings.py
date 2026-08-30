@@ -23,16 +23,18 @@ logger = logging.getLogger("NyaaSettings")
 
 # A hivatalos domain gyakran cserélődik, ezért több tükröt is végigpróbálunk.
 #
-# A nyaa.si áll elöl, mert az RSS-e tartalmazza a tényleges letöltési linket
-# (`<link>`), és a .torrent fájlokat is ő szolgálja ki. A tükrök (nyaa.one /
-# nyaa.media) ugyanazokat a torrent azonosítókat használják, de az RSS-ükből
-# hiányzik a `<link>`, és a saját /download/ útvonaluk 404-et ad - ezért a
-# letöltésnél tükrök közti átváltás is kell.
-DEFAULT_MIRRORS: tuple[str, ...] = (
-    "https://nyaa.si",
-    "https://nyaa.one",
-    "https://nyaa.media",
-)
+# Keresésre egyedül a nyaa.si használható: az RSS-e tartalmazza a tényleges
+# letöltési linket (`<link>`), és ő az egyetlen, amelyik a `q` paramétert
+# figyelembe is veszi.
+#
+# A nyaa.one 2026 augusztusa óta a nyaa.media-ra irányít át, az pedig a
+# keresőkifejezéstől függetlenül a legfrissebb feltöltések általános listáját
+# adja vissza - 200-as kóddal, érvényes RSS-ben. Ez keresésnek használhatatlan,
+# és mivel hibát sem jelez, idegen torrentek kerülnének a találatok közé.
+# A `parse_rss` ezért a csatorna címéből ellenőrzi, hogy a tükör tényleg a
+# keresésre válaszolt-e; ha valamelyik tükör újra működni kezd, a
+# `NYAA_MIRRORS` beállítással visszavehető a sorba.
+DEFAULT_MIRRORS: tuple[str, ...] = ("https://nyaa.si",)
 
 # A .torrent letöltést más tükrök szolgálják ki, mint a keresést:
 #   - nyaa.one / nyaa.media: keresés igen, letöltés 404

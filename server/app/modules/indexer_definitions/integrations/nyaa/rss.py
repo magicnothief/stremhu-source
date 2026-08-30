@@ -120,10 +120,22 @@ def parse_size(value: str | None) -> int | None:
     return int(amount * multiplier)
 
 
+def _channel_title(root: ElementTree.Element) -> str | None:
+    """A csatorna címe, azaz az első `title` az első `item` előtt."""
+    for element in root.iter():
+        name = _local_name(element.tag)
+        if name == "item":
+            break
+        if name == "title":
+            return (element.text or "").strip()
+    return None
+
+
 def parse_rss(
     payload: str,
     base_url: str,
     download_base: str | None = None,
+    query: str | None = None,
 ) -> list[NyaaTorrent]:
     """
     RSS válasz feldolgozása `NyaaTorrent` listává.
@@ -145,6 +157,19 @@ def parse_rss(
         raise NyaaUnavailableException(
             f"A válasz nem RSS csatorna (gyökérelem: {_local_name(root.tag)})."
         )
+
+    # Egyes tükrök (nyaa.one -> nyaa.media) 200-as kóddal, érvényes RSS-sel
+    # válaszolnak, de a `q` paramétert figyelmen kívül hagyják: a legfrissebb
+    # feltöltések általános listáját adják vissza. Ez rosszabb az üres
+    # találatnál, mert a keresésbe idegen torrentek kerülnének, a hibát pedig
+    # semmi nem jelezné. A nyaa.si a keresett kifejezést visszaírja a csatorna
+    # címébe, így ebből látszik, hogy tényleg a keresésre válaszolt-e.
+    if query:
+        channel_title = _channel_title(root)
+        if channel_title and query.lower() not in channel_title.lower():
+            raise NyaaUnavailableException(
+                f"A tükör nem a keresésre válaszolt (csatorna: {channel_title!r})."
+            )
 
     torrents: list[NyaaTorrent] = []
 
@@ -242,7 +267,9 @@ class NyaaRssClient:
         if page and page > 1:
             params["p"] = str(page)
 
-        return await self._search_with_fallback(f"/?{urlencode(params)}", mirror_index)
+        return await self._search_with_fallback(
+            f"/?{urlencode(params)}", mirror_index, query=query
+        )
 
     def _mirror_order(self, start_index: int | None) -> list[int]:
         """A tükrök bejárási sorrendje a megadott kezdőponttól."""
@@ -254,6 +281,7 @@ class NyaaRssClient:
         self,
         path: str,
         start_index: int | None = None,
+        query: str | None = None,
     ) -> list[NyaaTorrent]:
         """Lekérés az aktív tükörről; hiba esetén a következőre lép."""
         errors: list[str] = []
@@ -313,6 +341,7 @@ class NyaaRssClient:
                     response.text,
                     str(response.url),
                     download_base=self._download_base,
+                    query=query,
                 )
             except NyaaUnavailableException as error:
                 errors.append(f"{base_url}: {error}")

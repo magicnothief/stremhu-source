@@ -1,6 +1,8 @@
 """RSS feldolgozás és tükör-váltás tesztjei."""
 
 import asyncio
+from urllib.parse import parse_qs, urlparse
+from xml.sax.saxutils import escape
 
 import httpx
 import pytest
@@ -51,6 +53,23 @@ class _StubResponse:
         self.url = url
 
 
+def _echo_query(payload: str, url: str) -> str:
+    """
+    A nyaa.si a keresett kifejezést visszaírja a csatorna címébe. A kliens
+    ebből ellenőrzi, hogy a tükör tényleg a keresésre válaszolt-e, ezért a
+    válaszokat itt is így állítjuk elő.
+    """
+    query = parse_qs(urlparse(url).query).get("q", [""])[0]
+    if not query:
+        return payload
+
+    return payload.replace(
+        "<title>Nyaa</title>",
+        f'<title>Nyaa - "{escape(query)}" - Torrent File RSS</title>',
+        1,
+    )
+
+
 class _StubClient:
     """Minimális httpx.AsyncClient helyettesítő."""
 
@@ -66,7 +85,7 @@ class _StubClient:
                     raise behaviour
                 if isinstance(behaviour, int):
                     return _StubResponse(behaviour, "", url)
-                return _StubResponse(200, str(behaviour), url)
+                return _StubResponse(200, _echo_query(str(behaviour), url), url)
         raise httpx.ConnectError(f"nincs beállítva: {url}")
 
 
@@ -224,3 +243,45 @@ def test_trusted_only_sets_filter_flag():
     asyncio.run(rss.search("frieren"))
 
     assert "f=2" in client.calls[0]
+
+
+GENERIC_FEED = SAMPLE_RSS.replace(
+    "<title>Nyaa</title>",
+    "<title>Nyaa – Anime, Manga &amp; Music Torrent Index</title>",
+)
+
+
+def test_parse_rss_rejects_feed_that_ignores_the_query():
+    """
+    A nyaa.one / nyaa.media 200-as kóddal, érvényes RSS-sel válaszol, de a `q`
+    paramétert figyelmen kívül hagyja: a legfrissebb feltöltések általános
+    listáját adja vissza. Ez nem találat, hanem hibás tükör.
+    """
+    with pytest.raises(NyaaUnavailableException):
+        parse_rss(GENERIC_FEED, "https://nyaa.media", query="sousou no frieren")
+
+
+def test_parse_rss_accepts_feed_that_echoes_the_query():
+    payload = _echo_query(SAMPLE_RSS, "https://nyaa.si/?q=sousou+no+frieren")
+
+    assert len(parse_rss(payload, "https://nyaa.si", query="sousou no frieren")) == 2
+
+
+def test_parse_rss_accepts_feed_without_channel_title():
+    """Cím híján nem tudjuk megítélni a választ, ezért elfogadjuk."""
+    payload = SAMPLE_RSS.replace("<title>Nyaa</title>", "")
+
+    assert len(parse_rss(payload, "https://nyaa.si", query="frieren")) == 2
+
+
+def test_search_falls_back_when_mirror_ignores_the_query():
+    client = _StubClient(
+        {
+            "https://first.invalid": GENERIC_FEED,
+            "https://second.invalid": SAMPLE_RSS,
+        }
+    )
+    rss = NyaaRssClient(_settings(), client)  # type: ignore[arg-type]
+
+    assert len(asyncio.run(rss.search("frieren"))) == 2
+    assert rss.active_mirror == "https://second.invalid"

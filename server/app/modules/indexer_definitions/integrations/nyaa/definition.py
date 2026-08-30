@@ -118,7 +118,6 @@ class NyaaIndexerDefinitionBase(BaseIndexerDefinition):
         self._limiter = AsyncLimiter(self._settings.requests_per_second, 1.0)
         self._download_cursor = 0
         self._rss = NyaaRssClient(self._settings, self._client, self._limiter)
-        self._metadata = MetadataResolver(self._settings)
 
         # Anime katalógusok (Anime Kitsu és társai) azonosítóinak feloldása
         # IMDb azonosítóra, hogy a teljes keresési lánc működjön.
@@ -127,6 +126,12 @@ class NyaaIndexerDefinitionBase(BaseIndexerDefinition):
             settings=self._settings,
         )
         register_external_id_resolver(self._anime_ids.resolve)
+
+        # Ugyanaz az adathalmaz adja a címkereséshez az AniList azonosítót is.
+        self._metadata = MetadataResolver(
+            self._settings,
+            anilist_id_provider=self._anime_ids.anilist_id_for,
+        )
 
     # --- Alap tulajdonságok ---
 
