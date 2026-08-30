@@ -22,12 +22,17 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
 from app.common.schemas.internal import ImdbInfo, SeriesInfo
 from app.modules.indexer_definitions.integrations.nyaa.numbering import SeasonMap
 from app.modules.indexer_definitions.integrations.nyaa.settings import NyaaSettings
+from app.modules.indexer_definitions.integrations.nyaa.titles import (
+    has_season_marker,
+    matches_any,
+)
 
 logger = logging.getLogger("NyaaAnimeIds")
 
@@ -67,6 +72,35 @@ query ($id: Int) {
   }
 }
 """
+
+
+# A cím szerinti feloldás lekérdezése: AniList vagy MAL azonosító alapján
+# ugyanaz a bejegyzés kérhető le.
+_TITLE_QUERY = """
+query ($id: Int, $idMal: Int) {
+  Media(id: $id, idMal: $idMal, type: ANIME) {
+    id
+    format
+    startDate { year }
+    title { romaji english native }
+    synonyms
+    relations {
+      edges {
+        relationType
+        node { id type format }
+      }
+    }
+  }
+}
+"""
+
+# A Cinemeta katalógusában legfeljebb ennyi címmel keresünk, és találatonként
+# ennyi jelöltet nézünk meg. A keresők a kért címhez közeli sorozatokat is
+# visszaadják, ezért címre és évre is illesztünk.
+_TITLE_SEARCH_LIMIT = 2
+_TITLE_CANDIDATE_LIMIT = 5
+_TITLE_MATCH_THRESHOLD = 0.85
+_YEAR_TOLERANCE = 1
 
 
 @dataclass(frozen=True)
@@ -234,6 +268,192 @@ def build_anilist_index(
     return index
 
 
+@dataclass(frozen=True)
+class UnmappedEntry:
+    """Egy IMDb leképezés nélküli bejegyzés azonosítói."""
+
+    anilist_id: int | None = None
+    mal_id: int | None = None
+
+
+def build_unmapped_index(
+    entries: list[dict[str, Any]],
+) -> dict[tuple[str, str], UnmappedEntry]:
+    """
+    IMDb leképezés nélküli bejegyzések: (forrás, azonosító) -> AniList/MAL.
+
+    A `build_fallback_index` csak az AniList azonosítót tartja meg, mert az
+    előzmény lánc csak azon léptethető. A cím szerinti feloldáshoz viszont a
+    MAL azonosító is elég: az AniList bejegyzés `idMal` alapján is lekérhető.
+    Ez azért kell, mert az adathalmaz ugyanazt a frissen indult sorozatot
+    gyakran több, egymásra nem hivatkozó bejegyzésre bontja - az egyikben csak
+    a Kitsu/MAL, a másikban csak az AniList azonosító szerepel.
+    """
+    index: dict[tuple[str, str], UnmappedEntry] = {}
+
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+
+        if _first_imdb_id(entry.get("imdb_id")):
+            continue
+
+        anilist_id = entry.get("anilist_id")
+        mal_id = entry.get("mal_id")
+
+        reference = UnmappedEntry(
+            anilist_id=anilist_id if isinstance(anilist_id, int) else None,
+            mal_id=mal_id if isinstance(mal_id, int) else None,
+        )
+
+        if reference.anilist_id is None and reference.mal_id is None:
+            continue
+
+        for source, key in _SOURCE_KEYS.items():
+            value = entry.get(key)
+            if value is None:
+                continue
+            index.setdefault((source, str(value)), reference)
+
+    return index
+
+
+def build_imdb_seasons(
+    entries: list[dict[str, Any]],
+) -> dict[str, tuple[int | None, int]]:
+    """
+    IMDb azonosító -> az alapbejegyzés (évad, epizód-eltolás) párja.
+
+    A cím szerinti feloldás a sorozat alapbejegyzésére képez le, ezért csak azt
+    tartjuk meg: a folytatólagos sorszámozásút (nincs évadjelölés), különben a
+    legkorábbi évadot.
+    """
+    index: dict[str, tuple[int | None, int]] = {}
+
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+
+        imdb_id = _first_imdb_id(entry.get("imdb_id"))
+        if not imdb_id:
+            continue
+
+        season, offset = _season_and_offset(entry)
+        current = index.get(imdb_id)
+
+        if current is None or _is_earlier_season(season, current[0]):
+            index[imdb_id] = (season, offset)
+
+    return index
+
+
+def _is_earlier_season(candidate: int | None, current: int | None) -> bool:
+    """A folytatólagos sorszámozás (évad nélküli alak) minden évadot megelőz."""
+    if candidate is None:
+        return True
+    if current is None:
+        return False
+    return candidate < current
+
+
+def _prequel_id(media: dict[str, Any]) -> int | None:
+    """A bejegyzés előzményének AniList azonosítója, ha sorozatformátumú."""
+    relations = media.get("relations")
+    edges = relations.get("edges") if isinstance(relations, dict) else None
+
+    for edge in edges or []:
+        if not isinstance(edge, dict) or edge.get("relationType") != "PREQUEL":
+            continue
+
+        node = edge.get("node")
+        if not isinstance(node, dict):
+            continue
+        if node.get("type") != "ANIME":
+            continue
+        if node.get("format") not in _PREQUEL_FORMATS:
+            continue
+
+        node_id = node.get("id")
+        if isinstance(node_id, int):
+            return node_id
+
+    return None
+
+
+def _media_titles(media: dict[str, Any]) -> tuple[str, ...]:
+    """Egy AniList bejegyzés címei: romaji, angol, natív, majd a szinonimák."""
+    title = media.get("title") or {}
+
+    values: list[str] = [
+        str(value)
+        for value in (
+            title.get("romaji"),
+            title.get("english"),
+            title.get("native"),
+        )
+        if value
+    ]
+    values.extend(str(value) for value in (media.get("synonyms") or [])[:2] if value)
+
+    seen: set[str] = set()
+    result: list[str] = []
+    for value in values:
+        cleaned = value.strip()
+        if cleaned and cleaned.lower() not in seen:
+            seen.add(cleaned.lower())
+            result.append(cleaned)
+
+    return tuple(result)
+
+
+def _searchable_titles(titles: tuple[str, ...]) -> list[str]:
+    """A Cinemeta katalógusában latin betűs címmel érdemes keresni."""
+    return [
+        title
+        for title in titles
+        if sum(1 for char in title if char.isascii()) / len(title) > 0.8
+    ]
+
+
+def _first_matching_meta(
+    metas: list[Any],
+    titles: tuple[str, ...],
+    year: int | None,
+) -> str | None:
+    """Az első jelölt, aminek a címe és az évjárata is illeszkedik."""
+    for meta in metas[:_TITLE_CANDIDATE_LIMIT]:
+        if not isinstance(meta, dict):
+            continue
+
+        imdb_id = meta.get("id")
+        if not isinstance(imdb_id, str) or not imdb_id.startswith("tt"):
+            continue
+
+        name = str(meta.get("name") or "")
+        if not matches_any((name,), titles, _TITLE_MATCH_THRESHOLD):
+            continue
+
+        if not _year_matches(year, meta.get("year") or meta.get("releaseInfo")):
+            continue
+
+        return imdb_id
+
+    return None
+
+
+def _year_matches(expected: int | None, raw: Any) -> bool:
+    """Hiányzó évjárat esetén nem zárunk ki jelöltet."""
+    if expected is None or raw is None:
+        return True
+
+    try:
+        found = int(str(raw)[:4])
+    except ValueError:
+        return True
+
+    return abs(found - expected) <= _YEAR_TOLERANCE
+
+
 class AnimeIdResolver:
     """Kitsu / MAL / AniList / AniDB / Simkl azonosító -> IMDb + évad/epizód."""
 
@@ -246,12 +466,15 @@ class AnimeIdResolver:
         self._index: dict[tuple[str, str], AnimeMapping] | None = None
         self._fallback_index: dict[tuple[str, str], int] = {}
         self._anilist_index: dict[str, dict[int | None, int]] = {}
+        self._unmapped_index: dict[tuple[str, str], UnmappedEntry] = {}
+        self._imdb_seasons: dict[str, tuple[int | None, int]] = {}
         self._lock = asyncio.Lock()
         self._client = client
         self._season_map_provider = season_map_provider
         self._settings = settings
-        self._anilist_client: httpx.AsyncClient | None = None
+        self._http_client: httpx.AsyncClient | None = None
         self._prequel_cache: dict[int, AnimeMapping | None] = {}
+        self._title_cache: dict[tuple[str, str], AnimeMapping | None] = {}
 
     async def _load_index(self) -> dict[tuple[str, str], AnimeMapping]:
         if self._index is not None:
@@ -271,6 +494,8 @@ class AnimeIdResolver:
             self._index = build_index(entries or [])
             self._fallback_index = build_fallback_index(entries or [])
             self._anilist_index = build_anilist_index(entries or [])
+            self._unmapped_index = build_unmapped_index(entries or [])
+            self._imdb_seasons = build_imdb_seasons(entries or [])
 
             if self._index:
                 logger.info(
@@ -382,6 +607,9 @@ class AnimeIdResolver:
             mapping = await self._resolve_via_prequel(source, external_id)
 
         if mapping is None:
+            mapping = await self._resolve_via_title(source, external_id)
+
+        if mapping is None:
             logger.info(
                 "Nincs IMDb leképezés a(z) %s:%s azonosítóhoz.", source, external_id
             )
@@ -411,7 +639,8 @@ class AnimeIdResolver:
         if self._settings is None or not self._settings.enable_anilist:
             return None
 
-        index = await self._load_index()
+        await self._load_index()
+
         anilist_id = self._fallback_index.get((source.lower(), str(external_id)))
         if anilist_id is None:
             return None
@@ -419,13 +648,34 @@ class AnimeIdResolver:
         if anilist_id in self._prequel_cache:
             return self._prequel_cache[anilist_id]
 
-        resolved: AnimeMapping | None = None
+        resolved = await self._walk_prequels(anilist_id)
+        self._prequel_cache[anilist_id] = resolved
+
+        if resolved is not None:
+            logger.info(
+                "A(z) %s:%s bejegyzésnek nincs IMDb leképezése; az előzmény "
+                "láncon a(z) %s %s. évadaként oldottuk fel.",
+                source,
+                external_id,
+                resolved.imdb_id,
+                resolved.season,
+            )
+
+        return resolved
+
+    async def _walk_prequels(self, anilist_id: int) -> AnimeMapping | None:
+        """
+        Visszalépkedés az előzmény láncon az első leképezhető bejegyzésig.
+
+        Annyi évadot adunk hozzá, ahány lépést megtettünk.
+        """
+        index = await self._load_index()
         current = anilist_id
 
         for depth in range(1, _MAX_PREQUEL_DEPTH + 1):
             prequel = await self._fetch_prequel(current)
             if prequel is None:
-                break
+                return None
 
             base = index.get(("anilist", str(prequel)))
             if base is None:
@@ -435,25 +685,15 @@ class AnimeIdResolver:
             if base.season is None:
                 # Folytatólagos sorszámozású bejegyzés (pl. One Piece): itt az
                 # "évad + n" ugrás értelmetlen, ezért inkább nem tippelünk.
-                break
+                return None
 
             season = base.season + depth
             if not await self._season_exists(base.imdb_id, season):
-                break
+                return None
 
-            resolved = AnimeMapping(imdb_id=base.imdb_id, season=season)
-            logger.info(
-                "A(z) %s:%s bejegyzésnek nincs IMDb leképezése; az előzmény "
-                "láncon a(z) %s %d. évadaként oldottuk fel.",
-                source,
-                external_id,
-                base.imdb_id,
-                season,
-            )
-            break
+            return AnimeMapping(imdb_id=base.imdb_id, season=season)
 
-        self._prequel_cache[anilist_id] = resolved
-        return resolved
+        return None
 
     async def _season_exists(self, imdb_id: str, season: int) -> bool:
         """Igaz, ha a Cinemeta ismeri az évadot - vagy ha nem tudjuk ellenőrizni."""
@@ -467,7 +707,7 @@ class AnimeIdResolver:
         if self._settings is None:
             return None
 
-        client = await self._get_anilist_client()
+        client = await self._get_http_client()
 
         try:
             response = await client.post(
@@ -486,42 +726,208 @@ class AnimeIdResolver:
             return None
 
         try:
-            edges = response.json()["data"]["Media"]["relations"]["edges"] or []
+            media = response.json()["data"]["Media"]
         except Exception:
             return None
 
-        for edge in edges:
-            if not isinstance(edge, dict) or edge.get("relationType") != "PREQUEL":
+        return _prequel_id(media) if isinstance(media, dict) else None
+
+    # --- Cím szerinti feloldás ---
+
+    async def _resolve_via_title(
+        self,
+        source: str,
+        external_id: str,
+    ) -> AnimeMapping | None:
+        """
+        Leképezés a sorozat címén keresztül.
+
+        Az adathalmaz egy frissen indult sorozatot gyakran több, egymásra nem
+        hivatkozó bejegyzésre bont: az egyikben csak az AniList, a másikban
+        csak a Kitsu/MAL, a harmadikban csak az IMDb azonosító szerepel. Nincs
+        közös kulcs, amin az előzmény lánc elindulhatna - és előzmény sincs,
+        mert első évadról van szó. A címek viszont mindhárom bejegyzésben
+        ugyanarra a sorozatra mutatnak: az AniList címeire a Cinemeta
+        katalógusában rákeresve megkapjuk az IMDb azonosítót.
+        """
+        if self._settings is None or not self._settings.enable_anilist:
+            return None
+
+        await self._load_index()
+
+        key = (source.lower(), str(external_id))
+        reference = self._unmapped_index.get(key)
+        if reference is None:
+            return None
+
+        if key in self._title_cache:
+            return self._title_cache[key]
+
+        resolved = await self._lookup_by_title(reference)
+        self._title_cache[key] = resolved
+
+        if resolved is not None:
+            logger.info(
+                "A(z) %s:%s bejegyzésnek nincs IMDb leképezése; a cím alapján "
+                "a(z) %s azonosítóra oldottuk fel (évad: %s).",
+                source,
+                external_id,
+                resolved.imdb_id,
+                resolved.season,
+            )
+
+        return resolved
+
+    async def _lookup_by_title(self, reference: UnmappedEntry) -> AnimeMapping | None:
+        media = await self._fetch_anilist_media(reference)
+        if not media:
+            return None
+
+        titles = _media_titles(media)
+        if not titles:
+            return None
+
+        # Évadjelölést viselő címnél nem tippelünk: a Cinemeta keresője a
+        # sorozat alapbejegyzését adná vissza, amiből nem derül ki a keresett
+        # évad. Az ilyen eseteket az előzmény lánc kezeli.
+        if any(has_season_marker(title) for title in titles):
+            return None
+
+        anilist_id = media.get("id")
+
+        # A cím nem mindig árulja el az évadot ("Kimetsu no Yaiba: Katanakaji
+        # no Sato-hen"). Ha a bejegyzésnek van előzménye, akkor nem első
+        # évadról van szó, és a cím szerinti keresés az alapbejegyzésre - vagyis
+        # rossz évadra - vinne. Ilyenkor az előzmény láncon lépkedünk vissza.
+        if _prequel_id(media) is not None:
+            if not isinstance(anilist_id, int):
+                return None
+            return await self._walk_prequels(anilist_id)
+
+        year = (media.get("startDate") or {}).get("year")
+        media_type = "movie" if media.get("format") == "MOVIE" else "series"
+
+        imdb_id = await self._search_cinemeta(
+            titles,
+            year if isinstance(year, int) else None,
+            media_type,
+        )
+        if imdb_id is None:
+            return None
+
+        season, episode_offset = self._imdb_seasons.get(imdb_id, (1, 0))
+
+        if season is not None and not await self._season_exists(imdb_id, season):
+            return None
+
+        # A megtalált AniList azonosítót a metaadat feloldó is használja: így a
+        # kereshető címeket pontos azonosítóval kéri le, nem cím szerinti
+        # kereséssel.
+        if isinstance(anilist_id, int):
+            self._anilist_index.setdefault(imdb_id, {}).setdefault(season, anilist_id)
+
+        return AnimeMapping(
+            imdb_id=imdb_id,
+            season=season,
+            episode_offset=episode_offset,
+        )
+
+    async def _fetch_anilist_media(
+        self,
+        reference: UnmappedEntry,
+    ) -> dict[str, Any] | None:
+        """A bejegyzés címei az AniList azonosító vagy a MAL azonosító alapján."""
+        if self._settings is None:
+            return None
+
+        # Csak a kitöltött azonosítót küldjük: az AniList a kifejezetten null
+        # értékű szűrőt is figyelembe veszi, és "Not Found" hibát ad.
+        if reference.anilist_id is not None:
+            variables: dict[str, Any] = {"id": reference.anilist_id}
+        elif reference.mal_id is not None:
+            variables = {"idMal": reference.mal_id}
+        else:
+            return None
+
+        client = await self._get_http_client()
+
+        try:
+            response = await client.post(
+                self._settings.anilist_url,
+                json={"query": _TITLE_QUERY, "variables": variables},
+                headers={"Content-Type": "application/json"},
+            )
+        except (httpx.TimeoutException, httpx.TransportError) as error:
+            logger.info("AniList nem érhető el: %s", error)
+            return None
+        except Exception:
+            logger.exception("Váratlan AniList hiba a címek lekérdezésekor.")
+            return None
+
+        if response.status_code != httpx.codes.OK:
+            return None
+
+        try:
+            media = response.json()["data"]["Media"]
+        except Exception:
+            return None
+
+        return media if isinstance(media, dict) else None
+
+    async def _search_cinemeta(
+        self,
+        titles: tuple[str, ...],
+        year: int | None,
+        media_type: str,
+    ) -> str | None:
+        """A címekre leginkább illeszkedő Cinemeta bejegyzés IMDb azonosítója."""
+        if self._settings is None:
+            return None
+
+        client = await self._get_http_client()
+        base = self._settings.cinemeta_url
+
+        for title in _searchable_titles(titles)[:_TITLE_SEARCH_LIMIT]:
+            url = f"{base}/catalog/{media_type}/top/search={quote(title)}.json"
+
+            try:
+                response = await client.get(url)
+            except (httpx.TimeoutException, httpx.TransportError) as error:
+                logger.info("Cinemeta nem érhető el (%s): %s", url, error)
+                return None
+            except Exception:
+                logger.exception("Váratlan Cinemeta hiba: %s", url)
+                return None
+
+            if response.status_code != httpx.codes.OK:
                 continue
 
-            node = edge.get("node")
-            if not isinstance(node, dict):
-                continue
-            if node.get("type") != "ANIME":
-                continue
-            if node.get("format") not in _PREQUEL_FORMATS:
+            try:
+                metas = response.json().get("metas") or []
+            except Exception:
                 continue
 
-            node_id = node.get("id")
-            if isinstance(node_id, int):
-                return node_id
+            imdb_id = _first_matching_meta(metas, titles, year)
+            if imdb_id is not None:
+                return imdb_id
 
         return None
 
-    async def _get_anilist_client(self) -> httpx.AsyncClient:
-        if self._anilist_client is None:
+    async def _get_http_client(self) -> httpx.AsyncClient:
+        """Közös kliens az AniList és a Cinemeta lekérdezésekhez."""
+        if self._http_client is None:
             timeout = self._settings.timeout if self._settings else 12.0
-            self._anilist_client = httpx.AsyncClient(
+            self._http_client = httpx.AsyncClient(
                 timeout=timeout,
                 follow_redirects=True,
                 headers={"Accept": "application/json"},
             )
-        return self._anilist_client
+        return self._http_client
 
     async def close(self) -> None:
-        if self._anilist_client is not None:
-            await self._anilist_client.aclose()
-            self._anilist_client = None
+        if self._http_client is not None:
+            await self._http_client.aclose()
+            self._http_client = None
 
     async def _to_series_info(
         self,

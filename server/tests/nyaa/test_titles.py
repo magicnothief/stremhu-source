@@ -4,6 +4,8 @@ import pytest
 
 from app.modules.indexer_definitions.integrations.nyaa.titles import (
     build_search_queries,
+    has_season_marker,
+    main_title,
     matches_any,
     normalize_title,
     similarity,
@@ -90,3 +92,69 @@ def test_build_search_queries_deduplicates_and_caps():
 def test_build_search_queries_handles_empty_input():
     assert build_search_queries(()) == ()
     assert build_search_queries(("", "   ")) == ()
+
+
+# ──────────────────────────────────────────────
+# Főcím és évadjelölés
+# ──────────────────────────────────────────────
+
+LONG_TITLE = (
+    "Saijo no Osewa: Takane no Hanadarake na Meimonkou de, Gakuin Ichi no "
+    "Ojou-sama (Seikatsu Nouryoku Kaimu) wo Kagenagara Osewa suru Koto ni "
+    "Narimashita"
+)
+
+
+def test_main_title_drops_a_long_subtitle():
+    """A light novel adaptációk alcímét egyetlen Nyaa kiadás sem írja ki."""
+    assert main_title(LONG_TITLE) == "Saijo no Osewa"
+    assert (
+        main_title(
+            "Rich Girl Caretaker: I'm Secretly the Caregiver of the Most "
+            "Popular Girl in This Rich Kid School"
+        )
+        == "Rich Girl Caretaker"
+    )
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        # A főcím önmagában nem elég beszédes
+        "Frieren: Beyond Journey's End",
+        "Kaguya-sama: Love is War",
+        # Szóköz nélküli kettőspont: nem alcím-határ
+        "Re:Zero kara Hajimeru Isekai Seikatsu",
+        # Nincs kettőspont, a hossz önmagában nem ok a vágásra
+        "That Time I Got Reincarnated as a Slime",
+        "Sousou no Frieren",
+        "",
+    ],
+)
+def test_main_title_keeps_titles_that_are_unsafe_to_cut(title):
+    assert main_title(title) == title
+
+
+def test_main_title_keeps_short_titles_with_a_subtitle():
+    """A teljes cím nem érdemben hosszabb a főcímnél, ezért marad."""
+    assert main_title("Rich Girl Caretaker: A Story") == "Rich Girl Caretaker: A Story"
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("Sousou no Frieren 2nd Season", True),
+        ("Hell Mode Season 2", True),
+        ("Sousou no Frieren", False),
+        ("", False),
+    ],
+)
+def test_has_season_marker(title, expected):
+    assert has_season_marker(title) is expected
+
+
+def test_build_search_queries_uses_the_main_title():
+    """A teljes címre keresve a Nyaa nulla találatot ad, a főcímre nem."""
+    queries = build_search_queries((LONG_TITLE,))
+
+    assert queries[0] == "saijo no osewa"

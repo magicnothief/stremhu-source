@@ -20,9 +20,14 @@ from app.common.external_ids import (
 from app.common.schemas.internal import ImdbInfo, SeriesInfo
 from app.modules.indexer_definitions.integrations.nyaa.anime_ids import (
     AnimeIdResolver,
+    UnmappedEntry,
+    _first_matching_meta,
+    _prequel_id,
     build_anilist_index,
     build_fallback_index,
+    build_imdb_seasons,
     build_index,
+    build_unmapped_index,
 )
 from app.modules.indexer_definitions.integrations.nyaa.numbering import SeasonMap
 from app.modules.indexer_definitions.integrations.nyaa.settings import NyaaSettings
@@ -88,7 +93,34 @@ ENTRIES = [
         "imdb_id": ["tt38646634"],
         "season": {"tvdb": 1, "tmdb": 1},
     },
+    # Ugyanaz a frissen indult sorozat (Saijo no Osewa) három, egymásra nem
+    # hivatkozó bejegyzésre esve: nincs közös kulcs, amin összeköthetők
+    {"type": "TV", "anilist_id": 201514, "anisearch_id": 20997},
+    {"type": "TV", "kitsu_id": 50761, "mal_id": 62876, "livechart_id": 13377},
+    {
+        "type": "TV",
+        "anidb_id": 19690,
+        "imdb_id": ["tt41278600"],
+        "themoviedb_id": {"tv": 312849},
+        "tvdb_id": 470406,
+        "season": {"tvdb": 1, "tmdb": 1},
+    },
 ]
+
+SPLIT_MEDIA = {
+    "id": 201514,
+    "format": "TV",
+    "startDate": {"year": 2026},
+    "title": {
+        "romaji": "Saijo no Osewa: Takane no Hanadarake na Meimonkou de, Gakuin "
+        "Ichi no Ojou-sama (Seikatsu Nouryoku Kaimu) wo Kagenagara Osewa suru "
+        "Koto ni Narimashita",
+        "english": "Rich Girl Caretaker: I'm Secretly the Caregiver of the Most "
+        "Popular Girl in This Rich Kid School",
+        "native": "才女のお世話",
+    },
+    "synonyms": [],
+}
 
 ONE_PIECE_SEASONS = SeasonMap(
     counts=(*((season, 52) for season in range(1, 22)), (22, 62), (23, 60))
@@ -114,6 +146,8 @@ def resolver() -> AnimeIdResolver:
     instance._index = build_index(ENTRIES)
     instance._fallback_index = build_fallback_index(ENTRIES)
     instance._anilist_index = build_anilist_index(ENTRIES)
+    instance._unmapped_index = build_unmapped_index(ENTRIES)
+    instance._imdb_seasons = build_imdb_seasons(ENTRIES)
     return instance
 
 
@@ -485,3 +519,269 @@ def test_anilist_id_is_none_for_unknown_imdb_id(resolver):
 def test_anilist_id_is_none_without_anilist_entry(resolver):
     """A One Piece bejegyzésnek nincs AniList azonosítója."""
     assert asyncio.run(resolver.anilist_id_for("tt0388629")) is None
+
+
+# ──────────────────────────────────────────────
+# Cím szerinti feloldás (szétesett bejegyzések)
+# ──────────────────────────────────────────────
+
+
+def _with_title_lookup(
+    resolver,
+    media: dict | None = SPLIT_MEDIA,
+    imdb_id: str | None = "tt41278600",
+):
+    """A két hálózati hívás kiváltása; a köztes logika élesben fut."""
+    calls = {"anilist": 0, "cinemeta": 0}
+
+    async def fake_media(reference):
+        calls["anilist"] += 1
+        return media
+
+    async def fake_search(titles, year, media_type):
+        calls["cinemeta"] += 1
+        return imdb_id
+
+    resolver._fetch_anilist_media = fake_media
+    resolver._search_cinemeta = fake_search
+    return calls
+
+
+def test_unmapped_index_holds_entries_without_an_anilist_id():
+    """
+    A cím szerinti feloldáshoz a MAL azonosító is elég, ezért az AniList
+    azonosító nélküli bejegyzések is bekerülnek ide.
+    """
+    unmapped = build_unmapped_index(ENTRIES)
+
+    assert unmapped[("kitsu", "50761")] == UnmappedEntry(mal_id=62876)
+    assert unmapped[("mal", "62876")] == UnmappedEntry(mal_id=62876)
+    assert unmapped[("anilist", "201514")] == UnmappedEntry(anilist_id=201514)
+
+    # A leképezhető bejegyzések nem kerülnek ide
+    assert ("kitsu", "50048") not in unmapped
+    # Sem azok, amiknek se AniList, se MAL azonosítójuk nincs
+    assert ("kitsu", "99999") not in unmapped
+
+
+def test_imdb_seasons_keeps_the_base_entry():
+    seasons = build_imdb_seasons(ENTRIES)
+
+    assert seasons["tt41278600"] == (1, 0)
+    assert seasons["tt41278636"] == (1, 0)
+    # Folytatólagos sorszámozás: nincs évadjelölés
+    assert seasons["tt0388629"] == (None, 0)
+    # Az évad és az eltolás ugyanabból a forrásból jön: a TVDB szerint ez a
+    # 2. évad 1. része, tehát nincs eltolás (a TMDB 28-as eltolása az 1. évadhoz
+    # tartozik, keverve nem létező epizódot adna)
+    assert seasons["tt22248376"] == (2, 0)
+
+
+def test_imdb_seasons_prefers_the_earliest_season():
+    seasons = build_imdb_seasons(
+        [
+            {"imdb_id": ["tt1"], "season": {"tvdb": 3}},
+            {"imdb_id": ["tt1"], "season": {"tvdb": 1}},
+            {"imdb_id": ["tt1"], "season": {"tvdb": 2}},
+        ]
+    )
+
+    assert seasons["tt1"] == (1, 0)
+
+
+def test_imdb_seasons_prefers_absolute_numbering():
+    """A folytatólagos sorszámozású alak minden évadjelölt bejegyzést megelőz."""
+    seasons = build_imdb_seasons(
+        [
+            {"imdb_id": ["tt1"], "season": {"tvdb": 1}},
+            {"imdb_id": ["tt1"], "season": None},
+        ]
+    )
+
+    assert seasons["tt1"] == (None, 0)
+
+
+@pytest.mark.parametrize(
+    ("source", "external_id"),
+    [("kitsu", "50761"), ("mal", "62876"), ("anilist", "201514")],
+)
+def test_resolves_through_the_title_when_the_dataset_is_split(
+    resolver, source, external_id
+):
+    """
+    Az adathalmaz ugyanazt a sorozatot három bejegyzésre bontja: külön az
+    AniList, külön a Kitsu/MAL és külön az IMDb azonosítót. Nincs közös kulcs,
+    és előzmény sincs (első évad), ezért a címen keresztül kötjük össze őket.
+    """
+    _with_title_lookup(resolver)
+
+    resolved = asyncio.run(resolver.resolve(source, external_id, 2))
+
+    assert resolved == ImdbInfo(
+        imdb_id="tt41278600",
+        series_info=SeriesInfo(season=1, episode=2),
+    )
+
+
+def test_title_lookup_records_the_anilist_id(resolver):
+    """
+    A megtalált AniList azonosítót a metaadat feloldó is használja, így a
+    kereshető címeket pontos azonosítóval kéri le, nem cím szerinti kereséssel.
+    """
+    _with_title_lookup(resolver)
+
+    assert asyncio.run(resolver.anilist_id_for("tt41278600")) is None
+
+    asyncio.run(resolver.resolve("kitsu", "50761", 2))
+
+    assert asyncio.run(resolver.anilist_id_for("tt41278600")) == 201514
+
+
+def test_title_lookup_is_rejected_for_a_season_marked_title(resolver):
+    """
+    Évadjelölést viselő címnél a Cinemeta keresője a sorozat alapbejegyzését
+    adná vissza, amiből nem derül ki a keresett évad - ezt az előzmény lánc
+    kezeli, itt nem tippelünk.
+    """
+    media = {**SPLIT_MEDIA, "title": {"romaji": "Sousou no Frieren 2nd Season"}}
+    _with_title_lookup(resolver, media=media)
+
+    assert asyncio.run(resolver.resolve("kitsu", "50761", 2)) is None
+
+
+def test_title_lookup_defers_to_the_prequel_chain(resolver):
+    """
+    A cím nem mindig árulja el az évadot ("Kimetsu no Yaiba: Katanakaji no
+    Sato-hen"). Ha a bejegyzésnek van előzménye, nem első évadról van szó, és a
+    cím szerinti keresés az alapbejegyzésre - vagyis rossz évadra - vinne.
+    """
+    media = {
+        **SPLIT_MEDIA,
+        "id": 209983,
+        "relations": {
+            "edges": [
+                {
+                    "relationType": "PREQUEL",
+                    "node": {"id": 185262, "type": "ANIME", "format": "TV"},
+                }
+            ]
+        },
+    }
+    calls = _with_title_lookup(resolver, media=media)
+    _with_prequels(resolver, {209983: 185262})
+
+    resolved = asyncio.run(resolver.resolve("kitsu", "50761", 5))
+
+    assert resolved == ImdbInfo(
+        imdb_id="tt38646634",
+        series_info=SeriesInfo(season=2, episode=5),
+    )
+    # A cím szerinti keresés meg sem indul
+    assert calls["cinemeta"] == 0
+
+
+@pytest.mark.parametrize(
+    ("node", "expected"),
+    [
+        ({"id": 185262, "type": "ANIME", "format": "TV"}, 185262),
+        ({"id": 185262, "type": "ANIME", "format": "ONA"}, 185262),
+        # Egy film vagy OVA nem "előző évad"
+        ({"id": 185262, "type": "ANIME", "format": "MOVIE"}, None),
+        ({"id": 185262, "type": "MANGA", "format": "TV"}, None),
+        ({"id": "nem szam", "type": "ANIME", "format": "TV"}, None),
+    ],
+)
+def test_prequel_id_accepts_only_series_formats(node, expected):
+    media = {"relations": {"edges": [{"relationType": "PREQUEL", "node": node}]}}
+
+    assert _prequel_id(media) == expected
+
+
+def test_prequel_id_ignores_other_relations():
+    sequel = {
+        "relations": {
+            "edges": [
+                {
+                    "relationType": "SEQUEL",
+                    "node": {"id": 1, "type": "ANIME", "format": "TV"},
+                }
+            ]
+        }
+    }
+
+    assert _prequel_id(sequel) is None
+    assert _prequel_id({}) is None
+    assert _prequel_id({"relations": None}) is None
+
+
+def test_title_lookup_is_cached(resolver):
+    """Ugyanarra az azonosítóra nem kérdezünk rá kétszer."""
+    calls = _with_title_lookup(resolver)
+
+    asyncio.run(resolver.resolve("kitsu", "50761", 2))
+    asyncio.run(resolver.resolve("kitsu", "50761", 3))
+
+    assert calls == {"anilist": 1, "cinemeta": 1}
+
+
+def test_title_lookup_remembers_a_failure(resolver):
+    """A sikertelen keresést sem ismételjük meg."""
+    calls = _with_title_lookup(resolver, imdb_id=None)
+
+    assert asyncio.run(resolver.resolve("kitsu", "50761", 2)) is None
+    assert asyncio.run(resolver.resolve("kitsu", "50761", 2)) is None
+    assert calls["cinemeta"] == 1
+
+
+def test_title_lookup_is_skipped_without_anilist(resolver):
+    resolver._settings = NyaaSettings(enable_anilist=False)
+    _with_title_lookup(resolver)
+
+    assert asyncio.run(resolver.resolve("kitsu", "50761", 2)) is None
+
+
+# ──────────────────────────────────────────────
+# Cinemeta jelöltek szűrése
+# ──────────────────────────────────────────────
+
+TITLES = ("Saijo no Osewa: Takane no Hanadarake na Meimonkou de", "Rich Girl Caretaker")
+
+
+def test_first_matching_meta_accepts_a_matching_title_and_year():
+    metas = [
+        {"id": "tt41278600", "name": "Rich Girl Caretaker", "releaseInfo": "2026-"}
+    ]
+
+    assert _first_matching_meta(metas, TITLES, 2026) == "tt41278600"
+
+
+def test_first_matching_meta_skips_a_different_show():
+    metas = [
+        {"id": "tt111", "name": "I'm in Love with the Villainess", "year": "2026"},
+        {"id": "tt41278600", "name": "Rich Girl Caretaker", "year": "2026"},
+    ]
+
+    assert _first_matching_meta(metas, TITLES, 2026) == "tt41278600"
+
+
+def test_first_matching_meta_rejects_a_distant_year():
+    metas = [{"id": "tt111", "name": "Rich Girl Caretaker", "year": "2019"}]
+
+    assert _first_matching_meta(metas, TITLES, 2026) is None
+
+
+def test_first_matching_meta_accepts_a_missing_year():
+    """Hiányzó évjárat esetén nem zárunk ki jelöltet."""
+    metas = [{"id": "tt41278600", "name": "Rich Girl Caretaker"}]
+
+    assert _first_matching_meta(metas, TITLES, 2026) == "tt41278600"
+
+
+def test_first_matching_meta_ignores_entries_without_an_imdb_id():
+    metas = [
+        "nem szótár",
+        {"name": "Rich Girl Caretaker"},
+        {"id": "kitsu:1", "name": "Rich Girl Caretaker"},
+    ]
+
+    assert _first_matching_meta(metas, TITLES, None) is None

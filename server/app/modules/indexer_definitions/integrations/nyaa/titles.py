@@ -60,6 +60,11 @@ def normalize_for_matching(text: str) -> str:
     return normalize_title(_SEASON_NOISE_RE.sub(" ", text or ""))
 
 
+def has_season_marker(text: str) -> bool:
+    """Igaz, ha a cím évadjelölést visel ("2nd Season", "Part 2", "S2")."""
+    return bool(_SEASON_NOISE_RE.search(text or ""))
+
+
 def title_tokens(text: str) -> tuple[str, ...]:
     return tuple(
         token
@@ -146,6 +151,46 @@ _QUERY_NOISE_RE = re.compile(r"['’]", re.UNICODE)
 _MAX_QUERIES = 4
 _SHORT_QUERY_TOKENS = 3
 
+# A kettőspontot csak akkor tekintjük alcím-határnak, ha szóköz követi - így a
+# "Re:Zero kara Hajimeru Isekai Seikatsu" egyben marad.
+_SUBTITLE_RE = re.compile(r"[:：]\s")
+_MAIN_TITLE_TOKENS = 3
+_LONG_TITLE_TOKENS = 6
+
+
+def main_title(title: str) -> str:
+    """
+    A cím alcím nélküli eleje - vagy a teljes cím, ha a vágás nem biztonságos.
+
+    A light novel adaptációk teljes címét ("Saijo no Osewa: Takane no
+    Hanadarake na Meimonkou de, Gakuin Ichi no Ojousama ...") egyetlen Nyaa
+    kiadás sem írja ki, a kiadók a főcímet használják ("Saijo no Osewa - 09").
+    A Nyaa keresője minden szóra egyszerre illeszt, ezért a teljes címre
+    keresve nulla találatot kapunk.
+
+    Csak akkor vágunk, ha a főcím önmagában is elég beszédes (legalább három
+    szó) és a teljes cím érdemben hosszabb nála. Így a "Frieren: Beyond
+    Journey's End" és a "That Time I Got Reincarnated as a Slime" érintetlen
+    marad; a címegyeztetés amúgy is végig a teljes címekkel dolgozik, a vágás
+    csak a keresőkifejezést tágítja.
+    """
+    parts = _SUBTITLE_RE.split(title, maxsplit=1)
+    if len(parts) < 2:
+        return title
+
+    head = parts[0].strip()
+    if len(head.split()) < _MAIN_TITLE_TOKENS:
+        return title
+    if len(title.split()) <= _LONG_TITLE_TOKENS:
+        return title
+
+    return head
+
+
+def _query_form(title: str) -> str:
+    """A címből a Nyaa keresőjének adható, normalizált alak."""
+    return normalize_title(_QUERY_NOISE_RE.sub("", main_title(title)))
+
 
 def build_search_queries(titles: tuple[str, ...]) -> tuple[str, ...]:
     """
@@ -166,7 +211,7 @@ def build_search_queries(titles: tuple[str, ...]) -> tuple[str, ...]:
         queries.append(cleaned)
 
     for title in titles:
-        normalized = normalize_title(_QUERY_NOISE_RE.sub("", title))
+        normalized = _query_form(title)
         if not normalized:
             continue
 
@@ -199,7 +244,7 @@ def _targeted_titles(titles: tuple[str, ...], limit: int) -> list[str]:
     result: list[str] = []
 
     for title in titles:
-        normalized = normalize_title(_QUERY_NOISE_RE.sub("", title))
+        normalized = _query_form(title)
         if not normalized or normalized in result:
             continue
 

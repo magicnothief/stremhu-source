@@ -30,6 +30,7 @@ from app.modules.indexer_definitions.integrations.nyaa.episode_matcher import (
 from app.modules.indexer_definitions.integrations.nyaa.numbering import SeasonMap
 from app.modules.indexer_definitions.integrations.nyaa.settings import NyaaSettings
 from app.modules.indexer_definitions.integrations.nyaa.titles import (
+    main_title,
     normalize_title,
     similarity,
 )
@@ -41,6 +42,10 @@ logger = logging.getLogger("NyaaMetadata")
 AnilistIdProvider: TypeAlias = Callable[[str], Awaitable[int | None]]
 
 _MAX_TITLES = 6
+
+# Ha a teljes címre nincs AniList találat, egyre rövidebb alakkal próbálkozunk.
+_SHORT_SEARCH_TOKENS = 4
+_LONG_SEARCH_TOKENS = 6
 
 _ANILIST_BY_ID_QUERY = """
 query ($id: Int) {
@@ -187,7 +192,7 @@ class MetadataResolver:
             if anilist_id is not None:
                 anilist_titles = await self._fetch_anilist_titles_by_id(anilist_id)
             elif cinemeta_titles:
-                anilist_titles = await self._fetch_anilist_titles(cinemeta_titles[0])
+                anilist_titles = await self._search_anilist_titles(cinemeta_titles[0])
 
         # A Nyaa kiadások túlnyomó része az AniList romaji címét használja, a
         # Cinemeta viszont eltérő átírást adhat ("Tomei" / "Toumei"). Epizódra
@@ -296,6 +301,23 @@ class MetadataResolver:
         except Exception:
             return None
 
+    async def _search_anilist_titles(self, title: str) -> list[str]:
+        """
+        Cím szerinti AniList keresés, egyre rövidebb alakokkal.
+
+        Az AniList keresője nem ad találatot a hosszú, eltérő átírású címekre
+        ("Saijo no Osewa: Takane no Hana Darake na Meimonkou de, ..."), a cím
+        elejére viszont igen. Ez akkor számít, ha a Fribb adathalmazból
+        hiányzik a bejegyzés AniList azonosítója, mert ilyenkor a keresés az
+        egyetlen út a romaji címhez - a Nyaa kiadások pedig azt viselik.
+        """
+        for variant in _search_variants(title):
+            titles = await self._fetch_anilist_titles(variant)
+            if titles:
+                return titles
+
+        return []
+
     async def _fetch_anilist_titles(self, search: str) -> list[str]:
         payload = await self._post_anilist(_ANILIST_QUERY, {"search": search})
         if payload is None:
@@ -311,6 +333,25 @@ class MetadataResolver:
             return []
 
         return _entry_titles(best)
+
+
+def _search_variants(title: str) -> list[str]:
+    """A keresésre adható címváltozatok: teljes, alcím nélküli, csonkolt."""
+    variants: list[str] = []
+
+    def add(value: str) -> None:
+        cleaned = value.strip()
+        if cleaned and cleaned not in variants:
+            variants.append(cleaned)
+
+    add(title)
+    add(main_title(title))
+
+    tokens = title.split()
+    if len(tokens) > _LONG_SEARCH_TOKENS:
+        add(" ".join(tokens[:_SHORT_SEARCH_TOKENS]))
+
+    return variants
 
 
 def _entry_titles(entry: dict[str, Any]) -> list[str]:
