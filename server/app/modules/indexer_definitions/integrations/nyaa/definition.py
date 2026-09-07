@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from datetime import timedelta
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -100,6 +101,11 @@ _SEEDERS_RE = re.compile(
 
 # Sorozatoknál ezek a kiadástípusok a core-ban rossz epizódra oldódnának fel
 _REJECTED_SERIES_KINDS = frozenset({NumberingKind.MOVIE, NumberingKind.SPECIAL})
+
+# Egy kiadás nem tartalmazhat még adásba nem került epizódot. A ráhagyás a
+# időzóna-eltérést és a néhány napos előzetes kiszivárgásokat fedi le; a jel,
+# amiért ez a szűrő van, ennél nagyságrendekkel nagyobb (évek).
+_AIR_DATE_MARGIN = timedelta(days=14)
 
 
 class NyaaIndexerDefinitionBase(BaseIndexerDefinition):
@@ -408,6 +414,9 @@ class NyaaIndexerDefinitionBase(BaseIndexerDefinition):
             if not self._is_relevant(parsed, metadata):
                 continue
 
+            if not self._is_published_after_air(result, metadata, series):
+                continue
+
             if is_series and not self._is_usable_for_series(parsed, result, metadata):
                 continue
 
@@ -459,6 +468,46 @@ class NyaaIndexerDefinitionBase(BaseIndexerDefinition):
         """A találat tényleg a keresett sorozathoz tartozik-e."""
         candidates = parsed.all_titles or (parsed.raw_title,)
         return best_similarity(candidates, metadata.titles) >= _TITLE_MATCH_THRESHOLD
+
+    def _is_published_after_air(
+        self,
+        result: NyaaTorrent,
+        metadata: AnimeMetadata,
+        series: SeriesInfo | None,
+    ) -> bool:
+        """
+        A feltöltés ideje összefér-e a kért epizód bemutatójával.
+
+        Az azonos című újrafeldolgozásokat a cím nem választja szét: a
+        "Devil May Cry" (2025) keresésére a 2007-es sorozat kiadásai
+        hibátlanul illeszkednek, hiszen a két sorozat címe és szinonimái
+        megegyeznek. A feltöltés ideje viszont eldönti a kérdést - ami 2017-ben
+        került fel, az nem lehet egy 2025-ben bemutatott epizód kiadása.
+
+        Csak a biztos ellentmondást vetjük el: ismeretlen dátumnál átengedjük a
+        találatot, és a későbbi feltöltés (BD, batch, újrakiadás) mindig jó.
+        """
+        if result.published_at is None:
+            return True
+
+        if series is None:
+            threshold = metadata.air_dates.series_start
+        else:
+            threshold = metadata.air_dates.earliest_for(series.season, series.episode)
+
+        if threshold is None:
+            return True
+
+        if result.published_at >= threshold - _AIR_DATE_MARGIN:
+            return True
+
+        self.logger.debug(
+            "Nyaa találat kihagyva (a bemutató előtt került fel: %s < %s): %s",
+            result.published_at.date(),
+            threshold.date(),
+            result.title,
+        )
+        return False
 
     def _is_usable_for_series(
         self,

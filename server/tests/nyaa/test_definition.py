@@ -1,15 +1,21 @@
 """A NyaaIndexerDefinition leképezési és szűrési logikájának tesztjei."""
 
 import asyncio
+from datetime import datetime, timezone
 
 import pytest
 
+from app.common.schemas.internal import SeriesInfo
+from app.common.series_context import series_context
 from app.modules.indexer_definitions.exceptions import IndexerDefinitionException
 from app.modules.indexer_definitions.integrations.nyaa import (
     NyaaIndexerDefinition,
     episode_matcher,
 )
-from app.modules.indexer_definitions.integrations.nyaa.metadata import AnimeMetadata
+from app.modules.indexer_definitions.integrations.nyaa.metadata import (
+    AirDates,
+    AnimeMetadata,
+)
 from app.modules.indexer_definitions.integrations.nyaa.numbering import SeasonMap
 from app.modules.indexer_definitions.integrations.nyaa.publishers import (
     publisher_attribute_id,
@@ -30,7 +36,12 @@ FRIEREN_METADATA = AnimeMetadata(
 )
 
 
-def _torrent(title: str, torrent_id: str = "1", seeders: int = 100) -> NyaaTorrent:
+def _torrent(
+    title: str,
+    torrent_id: str = "1",
+    seeders: int = 100,
+    published_at: datetime | None = None,
+) -> NyaaTorrent:
     return NyaaTorrent(
         torrent_id=torrent_id,
         title=title,
@@ -45,7 +56,12 @@ def _torrent(title: str, torrent_id: str = "1", seeders: int = 100) -> NyaaTorre
         category="Anime - English-translated",
         trusted=False,
         remake=False,
+        published_at=published_at,
     )
+
+
+def _utc(text: str) -> datetime:
+    return datetime.fromisoformat(text).replace(tzinfo=timezone.utc)
 
 
 def _run(
@@ -316,3 +332,137 @@ def test_provider_is_discovered_by_core():
 
     names = {definition.__name__ for definition in discover_indexer_definitions()}
     assert "NyaaIndexerDefinition" in names
+
+
+# ──────────────────────────────────────────────
+# Bemutató előtti feltöltések kiszűrése
+# ──────────────────────────────────────────────
+
+# A "Devil May Cry" a legtisztább eset: a 2007-es és a 2025-ös sorozat címe
+# szóról szóra megegyezik, így a cím-hasonlóság nem választja szét őket. A
+# 2025-ös sorozatra keresve a 2007-es kiadások hibátlanul illeszkednek - a
+# feltöltés ideje az egyetlen jel, ami eldönti a kérdést.
+DMC_2025 = AnimeMetadata(
+    imdb_id="tt15716776",
+    titles=("Devil May Cry",),
+    season_map=SeasonMap(counts=((1, 8), (2, 8))),
+    kind="series",
+    year=2025,
+    air_dates=AirDates(
+        episodes={(1, 1): _utc("2025-04-03T11:00:00")},
+        series_start=_utc("2025-04-03T00:00:00"),
+    ),
+)
+
+
+def test_release_uploaded_before_the_premiere_is_dropped():
+    torrents = _run(
+        [
+            _torrent(
+                "[Erai-raws] Devil May Cry - 01~12 [1080p]",
+                torrent_id="old",
+                published_at=_utc("2017-09-13T00:00:00"),
+            )
+        ],
+        metadata=DMC_2025,
+    )
+
+    assert torrents == []
+
+
+def test_release_uploaded_after_the_premiere_is_kept():
+    torrents = _run(
+        [
+            _torrent(
+                "Devil May Cry S01E01 1080p WEB-DL",
+                torrent_id="new",
+                published_at=_utc("2025-04-04T00:00:00"),
+            )
+        ],
+        metadata=DMC_2025,
+    )
+
+    assert [torrent.torrent_id for torrent in torrents] == ["new"]
+
+
+def test_release_without_a_date_is_kept():
+    """Ismeretlen feltöltési időnél megengedőek vagyunk."""
+    torrents = _run(
+        [_torrent("Devil May Cry S01E01 1080p WEB-DL", torrent_id="x")],
+        metadata=DMC_2025,
+    )
+
+    assert [torrent.torrent_id for torrent in torrents] == ["x"]
+
+
+def test_release_within_the_margin_is_kept():
+    """Néhány nappal a bemutató előtti feltöltés még belefér (szivárgás, időzóna)."""
+    torrents = _run(
+        [
+            _torrent(
+                "Devil May Cry S01E01 1080p WEB-DL",
+                torrent_id="early",
+                published_at=_utc("2025-03-28T00:00:00"),
+            )
+        ],
+        metadata=DMC_2025,
+    )
+
+    assert [torrent.torrent_id for torrent in torrents] == ["early"]
+
+
+def test_metadata_without_air_dates_keeps_everything():
+    """Ha a Cinemeta nem ad dátumot, a szűrő nem szól bele."""
+    torrents = _run(
+        [
+            _torrent(
+                "[Erai-raws] Devil May Cry - 01~12 [1080p]",
+                torrent_id="old",
+                published_at=_utc("2017-09-13T00:00:00"),
+            )
+        ],
+        metadata=AnimeMetadata(
+            imdb_id="tt15716776",
+            titles=("Devil May Cry",),
+            season_map=SeasonMap(counts=((1, 8),)),
+            kind="series",
+        ),
+    )
+
+    assert [torrent.torrent_id for torrent in torrents] == ["old"]
+
+
+def test_episode_air_date_is_preferred_over_the_series_start():
+    """
+    A kért epizód dátuma szorosabb korlát, mint a sorozat indulása.
+
+    Egy 2. évados epizódra keresve a sorozat indulásakor feltöltött csomag még
+    nem tartalmazhatja a részt.
+    """
+    metadata = AnimeMetadata(
+        imdb_id="tt15716776",
+        titles=("Devil May Cry",),
+        season_map=SeasonMap(counts=((1, 8), (2, 8))),
+        kind="series",
+        air_dates=AirDates(
+            episodes={
+                (1, 1): _utc("2025-04-03T00:00:00"),
+                (2, 1): _utc("2026-04-03T00:00:00"),
+            },
+            series_start=_utc("2025-04-03T00:00:00"),
+        ),
+    )
+
+    with series_context(SeriesInfo(season=2, episode=1)):
+        torrents = _run(
+            [
+                _torrent(
+                    "Devil May Cry S02E01 1080p WEB-DL",
+                    torrent_id="stale",
+                    published_at=_utc("2025-04-10T00:00:00"),
+                )
+            ],
+            metadata=metadata,
+        )
+
+    assert torrents == []

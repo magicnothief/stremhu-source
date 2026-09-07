@@ -1,6 +1,7 @@
 """RSS feldolgozás és tükör-váltás tesztjei."""
 
 import asyncio
+from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlparse
 from xml.sax.saxutils import escape
 
@@ -10,6 +11,7 @@ import pytest
 from app.modules.indexer_definitions.integrations.nyaa.rss import (
     NyaaRssClient,
     NyaaUnavailableException,
+    parse_published,
     parse_rss,
     parse_size,
 )
@@ -32,6 +34,7 @@ SAMPLE_RSS = """<?xml version="1.0" encoding="utf-8"?>
       <nyaa:size>1.4 GiB</nyaa:size>
       <nyaa:trusted>Yes</nyaa:trusted>
       <nyaa:remake>No</nyaa:remake>
+      <pubDate>Sun, 24 Dec 2023 15:04:05 -0000</pubDate>
     </item>
     <item>
       <title>[ToonsHub] Sousou no Frieren S02E05 1080p CR WEB-DL AAC2.0 H.264</title>
@@ -285,3 +288,39 @@ def test_search_falls_back_when_mirror_ignores_the_query():
 
     assert len(asyncio.run(rss.search("frieren"))) == 2
     assert rss.active_mirror == "https://second.invalid"
+
+
+# ──────────────────────────────────────────────
+# Feltöltési idő
+# ──────────────────────────────────────────────
+
+
+def test_pub_date_is_parsed_into_utc():
+    torrents = parse_rss(SAMPLE_RSS, "https://nyaa.si")
+
+    assert torrents[0].published_at == datetime(
+        2023, 12, 24, 15, 4, 5, tzinfo=timezone.utc
+    )
+
+
+def test_missing_pub_date_is_none():
+    torrents = parse_rss(SAMPLE_RSS, "https://nyaa.si")
+
+    assert torrents[1].published_at is None
+
+
+def test_parse_published_normalises_to_utc():
+    parsed = parse_published("Sun, 24 Dec 2023 16:04:05 +0100")
+
+    assert parsed == datetime(2023, 12, 24, 15, 4, 5, tzinfo=timezone.utc)
+
+
+def test_parse_published_assumes_utc_without_a_zone():
+    parsed = parse_published("Sun, 24 Dec 2023 15:04:05")
+
+    assert parsed == datetime(2023, 12, 24, 15, 4, 5, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("value", ["", None, "nem dátum", "2023-12-24"])
+def test_parse_published_returns_none_for_unusable_input(value):
+    assert parse_published(value) is None

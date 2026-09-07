@@ -15,6 +15,8 @@ import asyncio
 import logging
 import re
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from urllib.parse import urlencode, urljoin
 from xml.etree import ElementTree
 
@@ -84,6 +86,10 @@ class NyaaTorrent:
     trusted: bool
     remake: bool
 
+    published_at: datetime | None = None
+    """A feltöltés ideje (UTC). Ebből derül ki, hogy a kiadás egyáltalán
+    tartalmazhatja-e a kért epizódot - lásd `AirDates`."""
+
 
 def _local_name(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
@@ -94,6 +100,26 @@ def _child_text(element: ElementTree.Element, name: str) -> str | None:
         if _local_name(child.tag) == name:
             return (child.text or "").strip() or None
     return None
+
+
+def parse_published(value: str | None) -> datetime | None:
+    """RSS `pubDate` (RFC 2822) -> UTC datetime."""
+    if not value:
+        return None
+
+    try:
+        parsed = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+
+    if parsed is None:
+        return None
+
+    # Időzóna nélküli dátumot UTC-ként értelmezünk: a Nyaa UTC-ben közöl.
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+
+    return parsed.astimezone(timezone.utc)
 
 
 def _to_int(value: str | None, fallback: int = 0) -> int:
@@ -215,6 +241,7 @@ def parse_rss(
                 category=_child_text(item, "category") or "",
                 trusted=(_child_text(item, "trusted") or "").lower() == "yes",
                 remake=(_child_text(item, "remake") or "").lower() == "yes",
+                published_at=parse_published(_child_text(item, "pubDate")),
             )
         )
 

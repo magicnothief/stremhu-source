@@ -18,8 +18,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, TypeAlias
 
 import httpx
@@ -47,6 +48,13 @@ _MAX_TITLES = 6
 _SHORT_SEARCH_TOKENS = 4
 _LONG_SEARCH_TOKENS = 6
 
+# Az egyező évjárat többet nyom a latba, mint a TV formátum (+0.05).
+_YEAR_MATCH_BONUS = 0.25
+_YEAR_TOLERANCE = 1
+
+# Ennél gyengébb cím-egyezésnél a találat nem a keresett sorozat.
+_ANILIST_TITLE_THRESHOLD = 0.6
+
 _ANILIST_BY_ID_QUERY = """
 query ($id: Int) {
   Media(id: $id, type: ANIME) {
@@ -70,6 +78,94 @@ query ($search: String) {
 """
 
 
+def _parse_air_date(value: Any) -> datetime | None:
+    """Cinemeta ISO 8601 dátum ("2025-04-03T11:00:00.000Z") -> UTC datetime."""
+    if not value:
+        return None
+
+    text = str(value).strip().replace("Z", "+00:00")
+
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+
+    return parsed.astimezone(timezone.utc)
+
+
+@dataclass(frozen=True)
+class AirDates:
+    """
+    Epizódonkénti bemutató dátum a Cinemeta `meta.videos` tömbjéből.
+
+    Egy kiadás nem tartalmazhat olyan epizódot, ami a feltöltés idején még nem
+    került adásba. Ez az egyetlen megbízható jel, amivel az azonos című, de
+    eltérő évjáratú sorozatok szétválaszthatók: a "Devil May Cry" (2007) és a
+    "Devil May Cry" (2025) címe és szinonimái egybeesnek, a 2007-es kiadások
+    viszont évekkel a 2025-ös bemutató előtt kerültek fel.
+    """
+
+    episodes: Mapping[tuple[int, int], datetime] = field(default_factory=dict)
+    series_start: datetime | None = None
+
+    @classmethod
+    def from_meta(cls, meta: dict[str, Any] | None) -> AirDates:
+        if not meta:
+            return cls()
+
+        episodes: dict[tuple[int, int], datetime] = {}
+
+        for video in meta.get("videos") or ():
+            if not isinstance(video, dict):
+                continue
+
+            raw_season = video.get("season")
+            raw_episode = video.get("number")
+            if raw_episode is None:
+                raw_episode = video.get("episode")
+
+            if raw_season is None or raw_episode is None:
+                continue
+
+            try:
+                season = int(raw_season)
+                episode = int(raw_episode)
+            except (TypeError, ValueError):
+                continue
+
+            if season <= 0 or episode <= 0:
+                continue
+
+            aired = _parse_air_date(video.get("released") or video.get("firstAired"))
+            if aired is None:
+                continue
+
+            # Ugyanarra az epizódra több bejegyzés is jöhet; a legkorábbit
+            # tartjuk meg, hogy a szűrés ne legyen szigorúbb a kelleténél.
+            key = (season, episode)
+            if key not in episodes or aired < episodes[key]:
+                episodes[key] = aired
+
+        series_start = _parse_air_date(meta.get("released"))
+
+        if series_start is None and episodes:
+            series_start = min(episodes.values())
+
+        return cls(episodes=episodes, series_start=series_start)
+
+    def earliest_for(self, season: int, episode: int) -> datetime | None:
+        """
+        A legkorábbi időpont, amikor egy kiadás már tartalmazhatja az epizódot.
+
+        Ha az epizód dátuma ismeretlen, a sorozat indulására esünk vissza: az
+        is érvényes alsó korlát, csak kevésbé szoros.
+        """
+        return self.episodes.get((season, episode)) or self.series_start
+
+
 @dataclass(frozen=True)
 class AnimeMetadata:
     """Egy IMDb azonosítóhoz tartozó kereshető címek és évadszerkezet."""
@@ -79,6 +175,7 @@ class AnimeMetadata:
     season_map: SeasonMap = field(default_factory=SeasonMap)
     kind: str = "unknown"
     year: int | None = None
+    air_dates: AirDates = field(default_factory=AirDates)
 
     @property
     def is_usable(self) -> bool:
@@ -173,6 +270,7 @@ class MetadataResolver:
 
         cinemeta_titles: list[str] = []
         season_map = SeasonMap()
+        air_dates = AirDates()
         kind = "unknown"
         year: int | None = None
 
@@ -180,6 +278,7 @@ class MetadataResolver:
             kind = str(cinemeta.get("type") or "unknown")
             cinemeta_titles.append(str(cinemeta.get("name") or ""))
             season_map = SeasonMap.from_videos(cinemeta.get("videos"))
+            air_dates = AirDates.from_meta(cinemeta)
             year = _parse_year(cinemeta.get("year") or cinemeta.get("releaseInfo"))
 
         anilist_titles: list[str] = []
@@ -192,7 +291,9 @@ class MetadataResolver:
             if anilist_id is not None:
                 anilist_titles = await self._fetch_anilist_titles_by_id(anilist_id)
             elif cinemeta_titles:
-                anilist_titles = await self._search_anilist_titles(cinemeta_titles[0])
+                anilist_titles = await self._search_anilist_titles(
+                    cinemeta_titles[0], year
+                )
 
         # A Nyaa kiadások túlnyomó része az AniList romaji címét használja, a
         # Cinemeta viszont eltérő átírást adhat ("Tomei" / "Toumei"). Epizódra
@@ -217,6 +318,7 @@ class MetadataResolver:
             season_map=season_map,
             kind=kind,
             year=year,
+            air_dates=air_dates,
         )
 
     async def _fetch_cinemeta(self, imdb_id: str) -> dict[str, Any] | None:
@@ -301,7 +403,9 @@ class MetadataResolver:
         except Exception:
             return None
 
-    async def _search_anilist_titles(self, title: str) -> list[str]:
+    async def _search_anilist_titles(
+        self, title: str, year: int | None = None
+    ) -> list[str]:
         """
         Cím szerinti AniList keresés, egyre rövidebb alakokkal.
 
@@ -312,13 +416,15 @@ class MetadataResolver:
         egyetlen út a romaji címhez - a Nyaa kiadások pedig azt viselik.
         """
         for variant in _search_variants(title):
-            titles = await self._fetch_anilist_titles(variant)
+            titles = await self._fetch_anilist_titles(variant, year)
             if titles:
                 return titles
 
         return []
 
-    async def _fetch_anilist_titles(self, search: str) -> list[str]:
+    async def _fetch_anilist_titles(
+        self, search: str, year: int | None = None
+    ) -> list[str]:
         payload = await self._post_anilist(_ANILIST_QUERY, {"search": search})
         if payload is None:
             return []
@@ -328,7 +434,7 @@ class MetadataResolver:
         except Exception:
             return []
 
-        best = _best_anilist_entry(entries, search)
+        best = _best_anilist_entry(entries, search, year)
         if best is None:
             return []
 
@@ -373,12 +479,20 @@ def _entry_titles(entry: dict[str, Any]) -> list[str]:
 
 
 def _best_anilist_entry(
-    entries: list[dict[str, Any]], search: str
+    entries: list[dict[str, Any]], search: str, year: int | None = None
 ) -> dict[str, Any] | None:
     """
     Az AniList kereső a spin-offokat is visszaadja (pl. "Mini Anime"), ezért
     a keresett címhez leginkább hasonló találatot választjuk ki, a TV
     formátumot előnyben részesítve.
+
+    Az évjárat erősebb jel a formátumnál: azonos című újrafeldolgozásoknál
+    ("Devil May Cry" 2007 / 2025) a puszta cím-hasonlóság döntetlen, és a TV
+    előny a régi bejegyzést hozná ki győztesnek az újabb ONA helyett.
+
+    A küszöböt a puszta cím-hasonlóságra mérjük, az előnyök csak a megfelelő
+    jelöltek közötti sorrendet szabják meg. Különben egy egyező évjárat egy
+    teljesen idegen címet is átemelhetne a küszöb fölé.
     """
     best: dict[str, Any] | None = None
     best_score = 0.0
@@ -390,14 +504,33 @@ def _best_anilist_entry(
         ]
         candidates.extend(str(value) for value in (entry.get("synonyms") or [])[:4])
 
-        score = max((similarity(search, value) for value in candidates), default=0.0)
+        base = max((similarity(search, value) for value in candidates), default=0.0)
+        if base < _ANILIST_TITLE_THRESHOLD:
+            continue
+
+        score = base
         if entry.get("format") == "TV":
             score += 0.05
+        if _season_year_matches(year, entry.get("seasonYear")):
+            score += _YEAR_MATCH_BONUS
 
         if score > best_score:
             best_score, best = score, entry
 
-    return best if best_score >= 0.6 else None
+    return best
+
+
+def _season_year_matches(expected: int | None, raw: Any) -> bool:
+    """Egy év eltérést megengedünk: az évadok átnyúlnak a naptári éven."""
+    if expected is None or raw is None:
+        return False
+
+    try:
+        actual = int(raw)
+    except (TypeError, ValueError):
+        return False
+
+    return abs(actual - expected) <= _YEAR_TOLERANCE
 
 
 def _parse_year(value: Any) -> int | None:
