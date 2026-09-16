@@ -102,6 +102,10 @@ _TITLE_CANDIDATE_LIMIT = 5
 _TITLE_MATCH_THRESHOLD = 0.85
 _YEAR_TOLERANCE = 1
 
+# A 0. évadba sorolt különkiadások (OVA, ONA, film) kulcsa az AniList
+# indexben. Csak végső esetben alapbejegyzés - lásd `anilist_id_for`.
+_SPECIALS_SEASON = 0
+
 
 @dataclass(frozen=True)
 class AnimeMapping:
@@ -176,6 +180,33 @@ def _season_and_offset(entry: dict[str, Any]) -> tuple[int | None, int]:
         return season, offset
 
     return None, offset
+
+
+def _is_special(entry: dict[str, Any]) -> bool:
+    """
+    A 0. évadba sorolt különkiadás (OVA, ONA, special).
+
+    A `_season_and_offset` ezt is évad nélkülinek adja, holott nem
+    folytatólagos sorszámozás: a One Piece bejegyzésének egyáltalán nincs
+    évadja, a "Tensei Shitara Slime Datta Ken OVA" viszont kifejezetten a 0.
+    évadban ül. Évad nélküliként kezelve az egész sorozatot fedő bejegyzésnek
+    látszana, és minden évadnál az OVA címeire keresnénk.
+    """
+    season, _ = _season_and_offset(entry)
+    if season is not None:
+        return False
+
+    raw: Any = entry.get("season")
+    values = raw.values() if isinstance(raw, dict) else (raw,)
+
+    for value in values:
+        try:
+            if int(value) == 0:
+                return True
+        except (TypeError, ValueError):
+            continue
+
+    return False
 
 
 def build_index(entries: list[dict[str, Any]]) -> dict[tuple[str, str], AnimeMapping]:
@@ -263,6 +294,12 @@ def build_anilist_index(
             continue
 
         season, _ = _season_and_offset(entry)
+
+        # A különkiadás külön kulcsot kap, különben évad nélküliként az egész
+        # sorozatot fedő bejegyzésnek látszana.
+        if _is_special(entry):
+            season = _SPECIALS_SEASON
+
         index.setdefault(imdb_id, {}).setdefault(season, anilist_id)
 
     return index
@@ -329,6 +366,7 @@ def build_imdb_seasons(
     legkorábbi évadot.
     """
     index: dict[str, tuple[int | None, int]] = {}
+    specials: dict[str, tuple[int | None, int]] = {}
 
     for entry in entries:
         if not isinstance(entry, dict):
@@ -339,10 +377,20 @@ def build_imdb_seasons(
             continue
 
         season, offset = _season_and_offset(entry)
+
+        # A különkiadás csak akkor alapbejegyzés, ha más nincs (pl. önálló film
+        # saját IMDb azonosítóval) - évad nélküliként ugyanis mindent megelőzne.
+        if _is_special(entry):
+            specials[imdb_id] = (season, offset)
+            continue
+
         current = index.get(imdb_id)
 
         if current is None or _is_earlier_season(season, current[0]):
             index[imdb_id] = (season, offset)
+
+    for imdb_id, base in specials.items():
+        index.setdefault(imdb_id, base)
 
     return index
 
@@ -581,11 +629,17 @@ class AnimeIdResolver:
         if None in seasons:
             return seasons[None]
 
-        numbered = [season for season in seasons if season is not None]
-        if not numbered:
-            return None
+        numbered = [
+            season
+            for season in seasons
+            if season is not None and season != _SPECIALS_SEASON
+        ]
+        if numbered:
+            return seasons[min(numbered)]
 
-        return seasons[min(numbered)]
+        # Csak különkiadás tartozik az azonosítóhoz (önálló film vagy OVA saját
+        # IMDb azonosítóval): ilyenkor maga a különkiadás a keresett tétel.
+        return seasons.get(_SPECIALS_SEASON)
 
     async def lookup(self, source: str, external_id: str) -> AnimeMapping | None:
         index = await self._load_index()

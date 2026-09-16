@@ -512,6 +512,68 @@ def test_anilist_id_prefers_the_earliest_season(resolver):
     assert asyncio.run(instance.anilist_id_for("tt9")) == 111
 
 
+def _anilist_resolver(entries: list[dict]) -> AnimeIdResolver:
+    instance = AnimeIdResolver(settings=NyaaSettings())
+    instance._index = build_index(entries)
+    instance._anilist_index = build_anilist_index(entries)
+    return instance
+
+
+TENSURA_TV = {
+    "type": "TV",
+    "anilist_id": 101280,
+    "imdb_id": ["tt9054364"],
+    "season": {"tvdb": 1, "tmdb": 1},
+}
+TENSURA_OVA = {
+    "type": "OVA",
+    "anilist_id": 106509,
+    "imdb_id": ["tt9054364"],
+    "season": {"tvdb": 0, "tmdb": 0},
+    "episode_offset": {"tvdb": 1, "tmdb": 1},
+}
+TENSURA_S2 = {
+    "type": "TV",
+    "anilist_id": 108511,
+    "imdb_id": ["tt9054364"],
+    "season": {"tvdb": 2, "tmdb": 2},
+}
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        [TENSURA_TV, TENSURA_OVA, TENSURA_S2],
+        [TENSURA_OVA, TENSURA_TV, TENSURA_S2],
+    ],
+    ids=["tv-first", "ova-first"],
+)
+def test_anilist_id_skips_specials_filed_as_season_zero(entries):
+    """
+    A különkiadások (OVA, ONA) a 0. évadba kerülnek, és sosem a sorozat
+    alapbejegyzései. A "Tensei Shitara Slime Datta Ken OVA" címeire keresve
+    csak az OVA kiadásai jönnének vissza, a 2-4. évadra pedig semmi.
+    """
+    resolver = _anilist_resolver(entries)
+
+    assert asyncio.run(resolver.anilist_id_for("tt9054364")) == 101280
+
+
+def test_anilist_id_falls_back_to_a_special_when_nothing_else_is_mapped():
+    """Önálló film vagy OVA saját IMDb azonosítóval: maga a különkiadás a tétel."""
+    resolver = _anilist_resolver([TENSURA_OVA])
+
+    assert asyncio.run(resolver.anilist_id_for("tt9054364")) == 106509
+
+
+def test_anilist_id_keeps_the_absolute_numbering_entry():
+    """Az évad nélküli bejegyzés továbbra is az egész sorozatot fedi."""
+    entries = [{"type": "TV", "anilist_id": 21, "imdb_id": ["tt1"], "season": None}]
+    resolver = _anilist_resolver(entries)
+
+    assert asyncio.run(resolver.anilist_id_for("tt1")) == 21
+
+
 def test_anilist_id_is_none_for_unknown_imdb_id(resolver):
     assert asyncio.run(resolver.anilist_id_for("tt0000000")) is None
 
@@ -587,6 +649,19 @@ def test_imdb_seasons_prefers_the_earliest_season():
     )
 
     assert seasons["tt1"] == (1, 0)
+
+
+def test_imdb_seasons_skips_specials_filed_as_season_zero():
+    """A 0. évadba sorolt OVA nem folytatólagos sorszámozás, nem alapbejegyzés."""
+    seasons = build_imdb_seasons([TENSURA_OVA, TENSURA_TV, TENSURA_S2])
+
+    assert seasons["tt9054364"] == (1, 0)
+
+
+def test_imdb_seasons_keeps_a_special_when_nothing_else_is_mapped():
+    seasons = build_imdb_seasons([TENSURA_OVA])
+
+    assert seasons["tt9054364"][0] is None
 
 
 def test_imdb_seasons_prefers_absolute_numbering():
