@@ -21,7 +21,9 @@ folytatólagos sorszámozású kiadás rossz évad alatt jelenjen meg.
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
+from collections import Counter
 from datetime import timedelta
 from urllib.parse import urljoin, urlparse
 
@@ -72,6 +74,7 @@ from app.modules.indexer_definitions.integrations.nyaa.titles import (
     best_similarity,
     build_episode_queries,
     build_search_queries,
+    leads_with_foreign_title,
 )
 from app.modules.indexer_definitions.schemas.internal import (
     AuthError,
@@ -113,6 +116,12 @@ class NyaaIndexerDefinitionBase(BaseIndexerDefinition):
 
     def __init__(self, indexer_account_storage=None):
         super().__init__(indexer_account_storage)
+
+        # A prod naplószint WARNING, a keresésenkénti mérleg viszont csak
+        # akkor ér valamit, ha látszik: enélkül utólag nem dönthető el, hogy
+        # a provider nem talált semmit, vagy a core dobta el a torrenteket.
+        # Csak ennek az osztálynak a naplózóját érinti.
+        self.logger.setLevel(logging.INFO)
 
         self._settings = get_settings()
         self._policy = PublisherPolicy(
@@ -401,28 +410,48 @@ class NyaaIndexerDefinitionBase(BaseIndexerDefinition):
     ) -> list[IndexerDefinitionTorrent]:
         is_series = metadata.kind == "series"
         accepted: list[tuple[int, int, IndexerDefinitionTorrent]] = []
+        drops: Counter[str] = Counter()
 
         for result in results:
             if result.seeders < self._settings.min_seeders:
+                drops["seeder"] += 1
                 continue
 
             parsed = parse_release_title(result.title)
 
             if not self._policy.allows(parsed.release_group):
+                drops["kiadó"] += 1
                 continue
 
             if not self._is_relevant(parsed, metadata):
+                drops["cím"] += 1
+                continue
+
+            # A kiadás minden címváltozatát nézzük: a csővel elválasztott
+            # második cím gyakran a spin-offot nevezi meg először.
+            if any(
+                leads_with_foreign_title(title, metadata.titles)
+                for title in parsed.all_titles
+            ):
+                drops["idegen cím"] += 1
+                self.logger.debug(
+                    "Nyaa találat kihagyva (másik mű címe vezeti be): %s",
+                    result.title,
+                )
                 continue
 
             if not self._is_published_after_air(result, metadata, series):
+                drops["bemutató"] += 1
                 continue
 
             if is_series and not self._is_usable_for_series(parsed, result, metadata):
+                drops["kiadástípus"] += 1
                 continue
 
             if series is not None and not self._covers_requested_episode(
                 parsed, metadata, series
             ):
+                drops["epizód"] += 1
                 continue
 
             accepted.append(
@@ -443,7 +472,37 @@ class NyaaIndexerDefinitionBase(BaseIndexerDefinition):
             )
 
         accepted.sort(key=lambda entry: (entry[0], entry[1]))
+
+        self._log_search_outcome(imdb_id, series, len(results), len(accepted), drops)
+
         return [torrent for _, _, torrent in accepted]
+
+    def _log_search_outcome(
+        self,
+        imdb_id: str,
+        series: SeriesInfo | None,
+        found: int,
+        kept: int,
+        drops: Counter[str],
+    ) -> None:
+        """
+        Keresésenkénti mérleg: mennyi jött, mennyi maradt, mi vitte el a többit.
+
+        Enélkül egy hiányzó találat utólag nem vizsgálható: a szerver csak annyit
+        mutat, hogy kevés stream jött, azt viszont nem, hogy a provider nem talált
+        semmit, vagy a core dobta el a torrenteket. A teljes kiesés (találat volt,
+        de egy sem maradt) figyelmeztetés, mert az a gyanús eset.
+        """
+        episode = f" S{series.season:02d}E{series.episode:02d}" if series else ""
+        breakdown = ", ".join(f"{name}={count}" for name, count in drops.most_common())
+
+        message = "Nyaa %s%s: %d találatból %d maradt (kiesett: %s)"
+        args = (imdb_id, episode, found, kept, breakdown or "-")
+
+        if found and not kept:
+            self.logger.warning(message, *args)
+        else:
+            self.logger.info(message, *args)
 
     def _covers_requested_episode(
         self,

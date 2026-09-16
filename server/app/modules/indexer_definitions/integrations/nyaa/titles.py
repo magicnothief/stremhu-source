@@ -147,6 +147,59 @@ def matches_any(
     return best_similarity(candidates, known) >= threshold
 
 
+# Egytokenes rövidítés ("TenSura") nem elég horgony: a spin-off neve
+# ("Tensura Nikki") ugyanezzel a szóval kezdődik.
+_MIN_ANCHOR_TOKENS = 2
+
+
+def _token_span(haystack: tuple[str, ...], needle: tuple[str, ...]) -> int | None:
+    """A `needle` első összefüggő előfordulásának kezdete a `haystack`-ben."""
+    if not needle or len(needle) > len(haystack):
+        return None
+
+    for start in range(len(haystack) - len(needle) + 1):
+        if haystack[start : start + len(needle)] == needle:
+            return start
+
+    return None
+
+
+def leads_with_foreign_title(title: str, known: tuple[str, ...]) -> bool:
+    """
+    Igaz, ha a kiadás címét egy másik mű címe vezeti be.
+
+    A spin-off kiadások a szülősorozat címét is kiírják
+    ("Tensura Nikki - Tensei Shitara Slime Datta Ken"), ezért a puszta
+    hasonlóság elfogadja őket. A Slime Diaries epizódjai viszont 01-től
+    számozódnak, így a core az első részt a rossz sorozatból szolgálná ki.
+
+    A sorrend dönt. Ha az ismert cím vezet, a mögötte álló rész évad- vagy
+    ívcím ("Kimetsu no Yaiba: Katanakaji no Sato-hen"), tehát ugyanaz a mű. Ha
+    viszont az ismert cím mögé kerül, előtte egy másik mű címe áll.
+
+    Ismert cím nélkül (eltérő átírás) nem döntünk: a találat marad.
+    """
+    tokens = title_tokens(title)
+    if not tokens:
+        return False
+
+    earliest: int | None = None
+
+    for reference in known:
+        reference_tokens = title_tokens(reference)
+        if len(reference_tokens) < _MIN_ANCHOR_TOKENS:
+            continue
+
+        span = _token_span(tokens, reference_tokens)
+        if span is None:
+            continue
+
+        if earliest is None or span < earliest:
+            earliest = span
+
+    return earliest is not None and earliest > 0
+
+
 _QUERY_NOISE_RE = re.compile(r"['’]", re.UNICODE)
 _MAX_QUERIES = 4
 _SHORT_QUERY_TOKENS = 3

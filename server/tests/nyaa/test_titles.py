@@ -5,6 +5,7 @@ import pytest
 from app.modules.indexer_definitions.integrations.nyaa.titles import (
     build_search_queries,
     has_season_marker,
+    leads_with_foreign_title,
     main_title,
     matches_any,
     normalize_title,
@@ -158,3 +159,46 @@ def test_build_search_queries_uses_the_main_title():
     queries = build_search_queries((LONG_TITLE,))
 
     assert queries[0] == "saijo no osewa"
+
+
+SLIME_TITLES = (
+    "Tensei Shitara Slime Datta Ken",
+    "That Time I Got Reincarnated as a Slime",
+    "TenSura",
+)
+
+
+@pytest.mark.parametrize(
+    ("title", "known"),
+    [
+        # A spin-off kiírja a szülősorozat címét is, de a sajátját teszi elé.
+        ("Tensura Nikki - Tensei Shitara Slime Datta Ken", SLIME_TITLES),
+        ("Tensura Nikki Tensei shitara Slime Datta Ken", SLIME_TITLES),
+        ("The Slime Diaries: That Time I Got Reincarnated as a Slime", SLIME_TITLES),
+        ("Koisuru One Piece", ("ONE PIECE",)),
+    ],
+)
+def test_foreign_title_in_the_lead_is_detected(title, known):
+    assert leads_with_foreign_title(title, known) is True
+
+
+@pytest.mark.parametrize(
+    ("title", "known"),
+    [
+        # Az ismert cím vezet: mögötte évad- vagy ívcím áll, nem másik mű.
+        ("Kimetsu no Yaiba: Katanakaji no Sato-hen", ("Kimetsu no Yaiba",)),
+        ("Tensei Shitara Slime Datta Ken - Coleus no Yume", SLIME_TITLES),
+        # Két hivatalos cím egymás után, a sajátunkkal az élen.
+        (
+            "Sousou no Frieren - Beyond Journey's End - Season 01",
+            ("Sousou no Frieren", "Frieren: Beyond Journey's End"),
+        ),
+        # Eltérő átírásnál egyik ismert cím sem található meg: nem döntünk.
+        ("Toumei na Yoru - 01", ("Tomei na Yoru",)),
+        # Egytokenes rövidítés önmagában nem horgony.
+        ("Tensura Nikki", ("TenSura",)),
+        ("", SLIME_TITLES),
+    ],
+)
+def test_release_is_kept_when_our_title_leads(title, known):
+    assert leads_with_foreign_title(title, known) is False

@@ -36,6 +36,18 @@ FRIEREN_METADATA = AnimeMetadata(
 )
 
 
+SLIME_METADATA = AnimeMetadata(
+    imdb_id=IMDB_ID,
+    titles=(
+        "Tensei Shitara Slime Datta Ken",
+        "That Time I Got Reincarnated as a Slime",
+        "TenSura",
+    ),
+    season_map=SeasonMap(counts=((1, 24), (2, 24))),
+    kind="series",
+)
+
+
 def _torrent(
     title: str,
     torrent_id: str = "1",
@@ -466,3 +478,51 @@ def test_episode_air_date_is_preferred_over_the_series_start():
         )
 
     assert torrents == []
+
+
+def test_spin_off_release_is_dropped():
+    """
+    A "Tensura Nikki" a Slime Diaries: saját IMDb azonosítóval bíró másik
+    sorozat, aminek az epizódjai szintén 01-től számozódnak. Cím szerint
+    hibátlanul illeszkedik, ezért a core az első részt a rossz sorozatból
+    szolgálná ki.
+    """
+    torrents = _run(
+        [
+            _torrent(
+                "[SubsPlease] Tensura Nikki - Tensei Shitara Slime Datta Ken - 01",
+                torrent_id="spinoff",
+            ),
+            _torrent(
+                "[SubsPlease] Tensei Shitara Slime Datta Ken - 01",
+                torrent_id="main",
+            ),
+        ],
+        metadata=SLIME_METADATA,
+    )
+
+    assert [torrent.torrent_id for torrent in torrents] == ["main"]
+
+
+def test_spin_off_in_the_alternative_title_is_dropped():
+    """
+    A cső utáni címváltozat is számít: itt a szülősorozat vezet, a spin-off
+    viszont a második címet nyitja meg ("The Slime Diaries - That Time...").
+    """
+    torrents = _run(
+        [
+            _torrent(
+                "[Yameii] Tensei Shitara Slime Datta Ken - Tensura Nikki - 01v2 "
+                "| The Slime Diaries - That Time I Got Reincarnated as a Slime",
+                torrent_id="spinoff",
+            ),
+            _torrent(
+                "[Yameii] Tensei Shitara Slime Datta Ken - 01 "
+                "| That Time I Got Reincarnated as a Slime",
+                torrent_id="main",
+            ),
+        ],
+        metadata=SLIME_METADATA,
+    )
+
+    assert [torrent.torrent_id for torrent in torrents] == ["main"]
