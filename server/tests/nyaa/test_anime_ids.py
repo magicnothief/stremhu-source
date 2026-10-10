@@ -27,6 +27,7 @@ from app.modules.indexer_definitions.integrations.nyaa.anime_ids import (
     build_fallback_index,
     build_imdb_seasons,
     build_index,
+    build_series_offsets,
     build_unmapped_index,
 )
 from app.modules.indexer_definitions.integrations.nyaa.numbering import SeasonMap
@@ -860,3 +861,131 @@ def test_first_matching_meta_ignores_entries_without_an_imdb_id():
     ]
 
     assert _first_matching_meta(metas, TITLES, None) is None
+
+
+# ──────────────────────────────────────────────
+# Eltolás évadjelölés nélkül (Fairy Tail)
+# ──────────────────────────────────────────────
+
+FAIRY_TAIL_2009 = {
+    "type": "TV",
+    "anilist_id": 6702,
+    "kitsu_id": 4676,
+    "imdb_id": ["tt1528406"],
+}
+FAIRY_TAIL_2014 = {
+    "type": "TV",
+    "anilist_id": 20626,
+    "kitsu_id": 8203,
+    "imdb_id": ["tt1528406"],
+    "episode_offset": {"tvdb": 175},
+}
+FAIRY_TAIL_SEASONS = SeasonMap(counts=((1, 48), (2, 48), (3, 54), (4, 25), (5, 51)))
+
+
+def _fairy_tail_resolver(entries: list[dict]) -> AnimeIdResolver:
+    async def season_map_provider(imdb_id: str) -> SeasonMap:
+        return FAIRY_TAIL_SEASONS
+
+    instance = AnimeIdResolver(
+        season_map_provider=season_map_provider,
+        settings=NyaaSettings(),
+    )
+    instance._index = build_index(entries)
+    return instance
+
+
+def test_offset_without_a_season_is_kept():
+    """
+    A Fairy Tail 2014-es sorozatánál nincs évad, csak eltolás (175). Enélkül a
+    bejegyzés eltolás nélküli folytatólagos sorszámozásnak látszik, és az első
+    része a 2009-es sorozat első részére oldódik fel.
+    """
+    mapping = build_index([FAIRY_TAIL_2014])[("kitsu", "8203")]
+
+    assert mapping.season is None
+    assert mapping.episode_offset == 175
+    assert mapping.uses_absolute_numbering
+
+
+def test_a_later_series_resolves_through_its_offset():
+    """A néző szerinti 2. évad első része a 175. epizód után következik."""
+    resolver = _fairy_tail_resolver([FAIRY_TAIL_2009, FAIRY_TAIL_2014])
+
+    resolved = asyncio.run(resolver.resolve("kitsu", "8203", 1))
+
+    assert resolved == ImdbInfo(
+        imdb_id="tt1528406",
+        series_info=SeriesInfo(season=5, episode=1),
+    )
+
+
+def test_the_first_series_still_starts_at_the_beginning():
+    """Eltolás nélküli bejegyzés: az első rész marad az első rész."""
+    resolver = _fairy_tail_resolver([FAIRY_TAIL_2009, FAIRY_TAIL_2014])
+
+    resolved = asyncio.run(resolver.resolve("kitsu", "4676", 1))
+
+    assert resolved == ImdbInfo(
+        imdb_id="tt1528406",
+        series_info=SeriesInfo(season=1, episode=1),
+    )
+
+
+def test_a_special_filed_as_season_zero_keeps_no_offset():
+    """
+    A 0. évadba sorolt különkiadás nem folytatólagos sorszámozás, ezért az
+    eltolását itt szándékosan nem alkalmazzuk.
+    """
+    mapping = build_index([TENSURA_OVA])[("anilist", "106509")]
+
+    assert mapping.episode_offset == 0
+
+
+def test_imdb_seasons_prefers_the_smallest_offset():
+    """
+    Több folytatólagos bejegyzésnél a sorozat kezdete a 0 eltolású, nem a
+    legkésőbb feldolgozott.
+    """
+    seasons = build_imdb_seasons([FAIRY_TAIL_2014, FAIRY_TAIL_2009])
+
+    assert seasons["tt1528406"] == (None, 0)
+
+
+FAIRY_TAIL_FINAL = {
+    "type": "TV",
+    "anilist_id": 99749,
+    "kitsu_id": 13658,
+    "imdb_id": ["tt1528406"],
+    "episode_offset": {"tvdb": 277},
+}
+FAIRY_TAIL_OVA = {
+    "type": "OVA",
+    "anilist_id": 9982,
+    "imdb_id": ["tt1528406"],
+    "season": {"tvdb": 0, "tmdb": 0},
+}
+
+
+def test_series_offsets_collect_the_continuous_entries():
+    """A három sorozat a 0., a 175. és a 277. rész után kezdődik."""
+    offsets = build_series_offsets(
+        [FAIRY_TAIL_2009, FAIRY_TAIL_2014, FAIRY_TAIL_FINAL, FAIRY_TAIL_OVA]
+    )
+
+    assert offsets == {"tt1528406": (0, 175, 277)}
+
+
+def test_series_offsets_skip_a_single_series_show():
+    """Egy sorozatnál nincs mit szétválasztani, ezért el sem tartjuk."""
+    assert build_series_offsets([FAIRY_TAIL_2009]) == {}
+
+
+def test_series_offsets_ignore_season_bound_entries():
+    """Az évadhoz kötött bejegyzés nem sorozat-határ."""
+    entries = [
+        {"anilist_id": 1, "imdb_id": ["tt9"], "season": {"tvdb": 1}},
+        {"anilist_id": 2, "imdb_id": ["tt9"], "season": {"tvdb": 2}},
+    ]
+
+    assert build_series_offsets(entries) == {}

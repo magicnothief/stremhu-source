@@ -28,7 +28,10 @@ import httpx
 from app.modules.indexer_definitions.integrations.nyaa.episode_matcher import (
     remember_season_map,
 )
-from app.modules.indexer_definitions.integrations.nyaa.numbering import SeasonMap
+from app.modules.indexer_definitions.integrations.nyaa.numbering import (
+    SeasonMap,
+    SeriesOffsets,
+)
 from app.modules.indexer_definitions.integrations.nyaa.settings import NyaaSettings
 from app.modules.indexer_definitions.integrations.nyaa.titles import (
     main_title,
@@ -176,6 +179,38 @@ class AnimeMetadata:
     kind: str = "unknown"
     year: int | None = None
     air_dates: AirDates = field(default_factory=AirDates)
+
+    def series_start_years(self, series_offsets: SeriesOffsets) -> dict[int, int]:
+        """
+        Sorozat-kezdő év -> hányadik sorozat.
+
+        A kiadók évszámmal is jelölik, melyik sorozatról van szó
+        ("[Judas] Fairy Tail (2014) - 001"). Az évet a sorozat első részének
+        bemutatójából tudjuk. Az azonos évben induló sorozatokat az évszám nem
+        azonosítja, ezért azokat elhagyjuk.
+        """
+        years: dict[int, int] = {}
+        ambiguous: set[int] = set()
+
+        for ordinal, offset in enumerate(series_offsets.offsets, start=1):
+            position = self.season_map.to_season_episode(offset + 1)
+            if position is None:
+                continue
+
+            aired = self.air_dates.earliest_for(*position)
+            if aired is None:
+                continue
+
+            if aired.year in years:
+                ambiguous.add(aired.year)
+                continue
+
+            years[aired.year] = ordinal
+
+        for year in ambiguous:
+            years.pop(year, None)
+
+        return years
 
     @property
     def is_usable(self) -> bool:

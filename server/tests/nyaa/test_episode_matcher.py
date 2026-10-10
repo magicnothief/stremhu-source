@@ -11,7 +11,10 @@ import pytest
 from app.common.schemas.internal import SeriesInfo
 from app.common.torrent_info import TorrentFileInfo, TorrentInfo
 from app.modules.indexer_definitions.integrations.nyaa import episode_matcher
-from app.modules.indexer_definitions.integrations.nyaa.numbering import SeasonMap
+from app.modules.indexer_definitions.integrations.nyaa.numbering import (
+    SeasonMap,
+    SeriesOffsets,
+)
 from app.modules.torrent_streams.utils.stream_file_resolver import StreamFileResolver
 
 ONE_PIECE = "tt0388629"
@@ -24,6 +27,13 @@ ONE_PIECE_SEASONS = SeasonMap(
 )
 FRIEREN_SEASONS = SeasonMap(counts=((1, 28), (2, 10)))
 
+FAIRY_TAIL = "tt1528406"
+# Nyolc Cinemeta évad, három tényleges sorozat (175 + 102 + 51 rész).
+FAIRY_TAIL_SEASONS = SeasonMap(
+    counts=((1, 48), (2, 48), (3, 54), (4, 25), (5, 51), (6, 39), (7, 12), (8, 51))
+)
+FAIRY_TAIL_SERIES = SeriesOffsets(offsets=(0, 175, 277))
+
 
 @pytest.fixture(autouse=True)
 def matcher_registered():
@@ -33,6 +43,9 @@ def matcher_registered():
 
     episode_matcher.remember_season_map(ONE_PIECE, ONE_PIECE_SEASONS)
     episode_matcher.remember_season_map(FRIEREN, FRIEREN_SEASONS)
+    episode_matcher.remember_season_map(FAIRY_TAIL, FAIRY_TAIL_SEASONS)
+    episode_matcher.remember_series_offsets(FAIRY_TAIL, FAIRY_TAIL_SERIES)
+    episode_matcher.remember_series_years(FAIRY_TAIL, {2009: 1, 2014: 2, 2018: 3})
 
     yield
 
@@ -273,3 +286,78 @@ def test_movies_are_unaffected():
     resolved = StreamFileResolver(torrent_info, None, imdb_id=FRIEREN).resolve()
 
     assert resolved is not None
+
+
+def test_series_labelled_file_resolves_inside_a_series_pack():
+    """
+    A HorribleSubs a 2014-es sorozatot "S2"-ként adja ki, 01-tol számozva. A
+    Cinemeta szerinti 5. évad 1. része ezért a csomag "S2 - 01" fájlja.
+    """
+    torrent_info = _torrent_info(
+        "[HorribleSubs] Fairy Tail S2 (01-102) [1080p] (Batch)",
+        [
+            f"[HorribleSubs] Fairy Tail S2 - {episode:02d} [1080p].mkv"
+            for episode in range(1, 11)
+        ],
+    )
+
+    resolved = _resolve(torrent_info, 5, 1, FAIRY_TAIL)
+
+    assert resolved == "[HorribleSubs] Fairy Tail S2 - 01 [1080p].mkv"
+
+
+def test_series_labelled_file_is_not_offered_for_the_cinemeta_season():
+    """A Cinemeta 2. évad 1. része a 49. rész, nem a 2. sorozat első része."""
+    torrent_info = _torrent_info("[HorribleSubs] Fairy Tail S2 - 01 [1080p].mkv")
+
+    assert _resolve(torrent_info, 2, 1, FAIRY_TAIL) is None
+
+
+def test_year_in_the_file_name_selects_the_series():
+    """
+    A Judas csomag fájljai sorozatonként 001-tol számozódnak, a sorozatot az
+    évszám jelöli. Az 5. évad 1. része tehát a (2014)-es sorozat első fájlja.
+    """
+    torrent_info = _torrent_info(
+        "[Judas] Fairy Tail (2009-2014) (Seasons 1-8 + OVAs) [BD 1080p]",
+        [
+            "[Judas] Fairy Tail (2009) - 001.mkv",
+            "[Judas] Fairy Tail (2009) - 176.mkv",
+            "[Judas] Fairy Tail (2014) - 001.mkv",
+        ],
+    )
+
+    assert (
+        _resolve(torrent_info, 5, 1, FAIRY_TAIL)
+        == "[Judas] Fairy Tail (2014) - 001.mkv"
+    )
+
+
+def test_year_labelled_file_keeps_the_first_series_intact():
+    """A (2009)-es sorozat első fájlja marad az első évad első része."""
+    torrent_info = _torrent_info(
+        "[Judas] Fairy Tail (2009-2014) (Seasons 1-8 + OVAs) [BD 1080p]",
+        [
+            "[Judas] Fairy Tail (2009) - 001.mkv",
+            "[Judas] Fairy Tail (2014) - 001.mkv",
+        ],
+    )
+
+    assert (
+        _resolve(torrent_info, 1, 1, FAIRY_TAIL)
+        == "[Judas] Fairy Tail (2009) - 001.mkv"
+    )
+
+
+def test_year_label_bounds_the_episode_to_its_series():
+    """
+    A 2009-es sorozat 175 részes, a "(2009) - 176" tehát önmagával mond
+    ellent: nem a 176. rész, vagyis nem az 5. évad első része.
+    """
+    verdict = episode_matcher.match_episode(
+        FAIRY_TAIL,
+        "[Judas] Fairy Tail (2009) - 176.mkv",
+        SeriesInfo(season=5, episode=1),
+    )
+
+    assert verdict is False

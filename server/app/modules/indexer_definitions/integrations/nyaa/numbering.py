@@ -115,6 +115,42 @@ class SeasonMap:
 
 
 @dataclass(frozen=True)
+class SeriesOffsets:
+    """
+    Az egy IMDb azonosító alá tartozó sorozatok kezdő eltolásai.
+
+    A Fairy Tail három sorozata a 0., a 175. és a 277. rész után indul,
+    miközben a Cinemeta ugyanezt nyolc évadra bontja. A kiadók a sorozat
+    sorszámát írják ki ("Fairy Tail S2 - 01"), nem a Cinemeta évadát, ezért a
+    kettőt külön kell tudni értelmezni.
+    """
+
+    offsets: tuple[int, ...] = ()
+
+    @property
+    def is_usable(self) -> bool:
+        """Egyetlen sorozatnál a két értelmezés egybeesik, nincs mit szétválasztani."""
+        return len(self.offsets) > 1
+
+    def offset_for(self, ordinal: int) -> int | None:
+        """A hányadik sorozat kezdő eltolása (1-alapú sorszám)."""
+        if 1 <= ordinal <= len(self.offsets):
+            return self.offsets[ordinal - 1]
+        return None
+
+    def span_for(self, ordinal: int, total_episodes: int) -> int | None:
+        """A hányadik sorozat hossza epizódban, amennyire tudjuk."""
+        offset = self.offset_for(ordinal)
+        if offset is None:
+            return None
+
+        if ordinal < len(self.offsets):
+            return self.offsets[ordinal] - offset
+
+        return total_episodes - offset if total_episodes > offset else None
+
+
+@dataclass(frozen=True)
 class EpisodeMapping:
     """Egy kiadás által lefedett tartalom évad/epizód szinten."""
 
@@ -175,17 +211,99 @@ def _map_absolute_range(
     return None, (), seasons
 
 
+_NO_MATCH = EpisodeMapping(
+    season=None,
+    episodes=(),
+    absolute_episodes=(),
+    seasons=(),
+    is_pack=False,
+    numbering_was_absolute=False,
+    confident=True,
+)
+
+
+def _resolve_series_relative(
+    ordinal: int,
+    episodes: tuple[int, ...],
+    season_map: SeasonMap,
+    series_offsets: SeriesOffsets,
+    is_pack: bool,
+    allow_first: bool = False,
+) -> EpisodeMapping | None:
+    """
+    A kiadás évadjelölésének értelmezése sorozat-sorszámként.
+
+    Csak több sorozatból álló műnél van értelme, és csak akkor adunk vissza
+    leképezést, ha az eltolással számolt rész tényleg létezik. Az első
+    sorozatnál (0 eltolás) a két értelmezés egybeesik, ezért azt a beépített
+    logikára hagyjuk.
+    """
+    if not series_offsets.is_usable or season_map.is_empty or not episodes:
+        return None
+
+    offset = series_offsets.offset_for(ordinal)
+    if offset is None:
+        return None
+
+    # Az első sorozatnál a két értelmezés egybeesik, ezért az évadjelölést a
+    # beépített logikára hagyjuk. Az évszám viszont ott is azonosít.
+    if not offset and not allow_first:
+        return None
+
+    span = series_offsets.span_for(ordinal, season_map.total_episodes)
+    if span is not None and max(episodes) > span:
+        # A megjelölt sorozatba nem fér bele ez a sorszám, vagyis a név
+        # önmagával mond ellent ("(2009) - 176", holott az 175 részes).
+        return _NO_MATCH
+
+    absolutes = tuple(offset + episode for episode in episodes)
+    season, relative, seasons = _map_absolute_range(season_map, absolutes)
+
+    if season is not None and relative:
+        return EpisodeMapping(
+            season=season,
+            episodes=relative,
+            absolute_episodes=absolutes,
+            seasons=(season,),
+            is_pack=is_pack,
+            numbering_was_absolute=True,
+            confident=True,
+        )
+
+    # Több évadra átnyúló sorozat-csomag: évad szinten tudjuk, mit fed le.
+    if is_pack and seasons:
+        return EpisodeMapping(
+            season=None,
+            episodes=(),
+            absolute_episodes=absolutes,
+            seasons=seasons,
+            is_pack=True,
+            numbering_was_absolute=True,
+            confident=True,
+        )
+
+    return None
+
+
 def resolve_episode_mapping(
     parsed: ParsedRelease,
     season_map: SeasonMap | None = None,
+    series_offsets: SeriesOffsets | None = None,
+    series_ordinal: int | None = None,
 ) -> EpisodeMapping:
     """
     A `ParsedRelease` sorszámozásának feloldása valós évad/epizód adatokra.
 
     A `season_map` hiánya nem hiba: ilyenkor az 1. évadot feltételezzük,
     ami az egy évados (és a legtöbb folyamatban lévő) anime esetén helyes.
+
+    A `series_offsets` a franchise sorozat-határait adja: enélkül a kiadás
+    évadjelölését mindig Cinemeta évadnak olvassuk. A `series_ordinal` a hívó
+    által felismert sorozat (pl. a névben szereplő évszámból), ilyenkor a
+    sorszámok ahhoz a sorozathoz képest értendők.
     """
     season_map = season_map or SeasonMap()
+    series_offsets = series_offsets or SeriesOffsets()
     kind = parsed.kind
     episodes = parsed.episodes
     is_pack = parsed.is_pack
@@ -214,7 +332,9 @@ def resolve_episode_mapping(
             seasons=seasons,
             is_pack=True,
             numbering_was_absolute=False,
-            confident=season is not None,
+            # A több évadot jelölő csomagról épp az évadlistából tudjuk, mit
+            # fed le ("Seasons 1-8"), még ha egyetlen évadra nem is szűkül.
+            confident=season is not None or len(seasons) > 1,
         )
 
     # --- Filmek és specialek ---
@@ -242,8 +362,31 @@ def resolve_episode_mapping(
 
     declared_season = parsed.season
 
+    # --- Évszámmal megjelölt sorozat ---
+    # A hívó az évszámból ismerte fel, melyik sorozatról van szó
+    # ("[Judas] Fairy Tail (2014) - 001" = a 2. sorozat első része).
+    if declared_season is None and series_ordinal is not None:
+        series_relative = _resolve_series_relative(
+            series_ordinal,
+            episodes,
+            season_map,
+            series_offsets,
+            is_pack,
+            allow_first=True,
+        )
+        if series_relative is not None:
+            return series_relative
+
     # --- Évadjelöléssel ellátott kiadás ---
     if declared_season is not None:
+        # A jelölés a franchise hányadik sorozatát is jelölheti a Cinemeta
+        # évada helyett ("Fairy Tail S2 - 01" = a 2. sorozat első része).
+        series_relative = _resolve_series_relative(
+            declared_season, episodes, season_map, series_offsets, is_pack
+        )
+        if series_relative is not None:
+            return series_relative
+
         count = season_map.episode_count(declared_season)
         highest = max(episodes)
 

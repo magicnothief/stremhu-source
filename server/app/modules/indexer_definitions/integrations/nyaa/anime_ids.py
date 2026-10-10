@@ -27,7 +27,10 @@ from urllib.parse import quote
 import httpx
 
 from app.common.schemas.internal import ImdbInfo, SeriesInfo
-from app.modules.indexer_definitions.integrations.nyaa.numbering import SeasonMap
+from app.modules.indexer_definitions.integrations.nyaa.numbering import (
+    SeasonMap,
+    SeriesOffsets,
+)
 from app.modules.indexer_definitions.integrations.nyaa.settings import NyaaSettings
 from app.modules.indexer_definitions.integrations.nyaa.titles import (
     has_season_marker,
@@ -171,6 +174,20 @@ def _season_and_offset(entry: dict[str, Any]) -> tuple[int | None, int]:
         if season is None or season <= 0:
             continue
         return season, as_int(offsets.get(source)) or 0
+
+    # Évadjelölés nélküli bejegyzés: az eltolás önmagában is érvényes jel. A
+    # Fairy Tail 2014-es sorozatánál nincs évad, viszont 175 az eltolás -
+    # enélkül az első része a 2009-es sorozat első részére oldódna fel.
+    #
+    # Csak akkor olvassuk ki, ha az adott forrás évadot egyáltalán nem jelöl:
+    # a 0. évadba sorolt különkiadás nem folytatólagos sorszámozás.
+    for source in ("tvdb", "tmdb"):
+        if seasons.get(source) is not None:
+            continue
+
+        offset = as_int(offsets.get(source))
+        if offset is not None:
+            return None, offset
 
     # Egyszerű, forrás nélküli alakok
     season = as_int(season_raw)
@@ -355,6 +372,38 @@ def build_unmapped_index(
     return index
 
 
+def build_series_offsets(entries: list[dict[str, Any]]) -> dict[str, tuple[int, ...]]:
+    """
+    IMDb azonosító -> az alá tartozó sorozatok kezdő eltolásai.
+
+    Csak a folytatólagos sorszámozású (évadjelölés nélküli) bejegyzések
+    számítanak: ezek mondják meg, hol kezdődik egy-egy sorozat a folyamatos
+    számozásban. A különkiadások kimaradnak, és egyetlen sorozatnál nincs mit
+    szétválasztani, ezért azt el sem tartjuk.
+    """
+    offsets: dict[str, set[int]] = {}
+
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+
+        imdb_id = _first_imdb_id(entry.get("imdb_id"))
+        if not imdb_id or _is_special(entry):
+            continue
+
+        season, offset = _season_and_offset(entry)
+        if season is not None:
+            continue
+
+        offsets.setdefault(imdb_id, set()).add(offset)
+
+    return {
+        imdb_id: tuple(sorted(values))
+        for imdb_id, values in offsets.items()
+        if len(values) > 1
+    }
+
+
 def build_imdb_seasons(
     entries: list[dict[str, Any]],
 ) -> dict[str, tuple[int | None, int]]:
@@ -386,7 +435,7 @@ def build_imdb_seasons(
 
         current = index.get(imdb_id)
 
-        if current is None or _is_earlier_season(season, current[0]):
+        if current is None or _is_earlier_base((season, offset), current):
             index[imdb_id] = (season, offset)
 
     for imdb_id, base in specials.items():
@@ -395,13 +444,30 @@ def build_imdb_seasons(
     return index
 
 
-def _is_earlier_season(candidate: int | None, current: int | None) -> bool:
-    """A folytatólagos sorszámozás (évad nélküli alak) minden évadot megelőz."""
-    if candidate is None:
+def _is_earlier_base(
+    candidate: tuple[int | None, int],
+    current: tuple[int | None, int],
+) -> bool:
+    """
+    A sorozat kezdetéhez közelebbi bejegyzés.
+
+    A folytatólagos sorszámozás (évadjelölés nélküli alak) minden évadot
+    megelőz. Két folytatólagos bejegyzés közül a kisebb eltolású van előrébb: a
+    Fairy Tail 2009-es sorozata 0, a 2014-es 175 epizód után kezdődik.
+    """
+    season, offset = candidate
+    current_season, current_offset = current
+
+    if season is None and current_season is None:
+        return offset < current_offset
+
+    if season is None:
         return True
-    if current is None:
+
+    if current_season is None:
         return False
-    return candidate < current
+
+    return season < current_season
 
 
 def _prequel_id(media: dict[str, Any]) -> int | None:
@@ -516,6 +582,7 @@ class AnimeIdResolver:
         self._anilist_index: dict[str, dict[int | None, int]] = {}
         self._unmapped_index: dict[tuple[str, str], UnmappedEntry] = {}
         self._imdb_seasons: dict[str, tuple[int | None, int]] = {}
+        self._series_offsets: dict[str, tuple[int, ...]] = {}
         self._lock = asyncio.Lock()
         self._client = client
         self._season_map_provider = season_map_provider
@@ -542,6 +609,7 @@ class AnimeIdResolver:
             self._index = build_index(entries or [])
             self._fallback_index = build_fallback_index(entries or [])
             self._anilist_index = build_anilist_index(entries or [])
+            self._series_offsets = build_series_offsets(entries or [])
             self._unmapped_index = build_unmapped_index(entries or [])
             self._imdb_seasons = build_imdb_seasons(entries or [])
 
@@ -640,6 +708,18 @@ class AnimeIdResolver:
         # Csak különkiadás tartozik az azonosítóhoz (önálló film vagy OVA saját
         # IMDb azonosítóval): ilyenkor maga a különkiadás a keresett tétel.
         return seasons.get(_SPECIALS_SEASON)
+
+    def known_series_offsets(self, imdb_id: str) -> SeriesOffsets:
+        """
+        A franchise sorozat-határai a már betöltött indexből.
+
+        Szándékosan nem tölti be az indexet: a keresési útvonalon a metaadat
+        feloldása (AniList azonosító) ezt amúgy is megteszi, egy 6 MB-os
+        adathalmaz beolvasását viszont nem akarjuk a találatok szűréséhez
+        kötni. Betöltetlen index esetén a kiadás évadjelölését a beépített
+        logika értelmezi, ahogy korábban.
+        """
+        return SeriesOffsets(offsets=self._series_offsets.get(imdb_id, ()))
 
     async def lookup(self, source: str, external_id: str) -> AnimeMapping | None:
         index = await self._load_index()

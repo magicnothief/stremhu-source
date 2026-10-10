@@ -331,6 +331,15 @@ class NyaaIndexerDefinitionBase(BaseIndexerDefinition):
         # Ettől a keresés célzottá válik, és a találatokat is le tudjuk szűkíteni.
         series = get_series_context() if metadata.kind == "series" else None
 
+        # A franchise sorozat-határai: ettől derül ki, hogy egy kiadás "S2"
+        # jelölése a második sorozatot jelenti-e a Cinemeta második évada
+        # helyett. A core fájlválasztója ugyanezt az illesztőn keresztül kéri.
+        series_offsets = self._anime_ids.known_series_offsets(imdb_id)
+        episode_matcher.remember_series_offsets(imdb_id, series_offsets)
+        episode_matcher.remember_series_years(
+            imdb_id, metadata.series_start_years(series_offsets)
+        )
+
         results = await self._search_all(metadata, series)
 
         torrents = self._map_results(results, metadata, imdb_id, series)
@@ -516,7 +525,14 @@ class NyaaIndexerDefinitionBase(BaseIndexerDefinition):
         Ha a sorszámozás nem olvasható ki egyértelműen, megengedőek vagyunk:
         a fájlkiválasztásnál a core úgyis eldönti.
         """
-        mapping = resolve_episode_mapping(parsed, metadata.season_map)
+        mapping = resolve_episode_mapping(
+            parsed,
+            metadata.season_map,
+            episode_matcher.known_series_offsets(metadata.imdb_id),
+            series_ordinal=episode_matcher.series_ordinal_for_name(
+                metadata.imdb_id, parsed.raw_title
+            ),
+        )
 
         if not mapping.confident:
             return True
@@ -581,7 +597,14 @@ class NyaaIndexerDefinitionBase(BaseIndexerDefinition):
         if not self._settings.strict_episode_mapping:
             return True
 
-        mapping = resolve_episode_mapping(parsed, metadata.season_map)
+        mapping = resolve_episode_mapping(
+            parsed,
+            metadata.season_map,
+            episode_matcher.known_series_offsets(metadata.imdb_id),
+            series_ordinal=episode_matcher.series_ordinal_for_name(
+                metadata.imdb_id, parsed.raw_title
+            ),
+        )
 
         # Ha a core epizód-illesztő aktív, a fájlkiválasztás ugyanezt a
         # feloldást fogja használni, így a szigorú szűrésre nincs szükség.

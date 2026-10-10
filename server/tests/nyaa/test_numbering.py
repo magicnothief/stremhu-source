@@ -4,6 +4,7 @@ import pytest
 
 from app.modules.indexer_definitions.integrations.nyaa.numbering import (
     SeasonMap,
+    SeriesOffsets,
     resolve_episode_mapping,
 )
 from app.modules.indexer_definitions.integrations.nyaa.parser import (
@@ -175,3 +176,100 @@ def test_out_of_range_absolute_is_not_confident():
 
     assert mapping.single_episode is None
     assert mapping.confident is False
+
+
+# ──────────────────────────────────────────────
+# Sorozat-relatív számozás (Fairy Tail)
+# ──────────────────────────────────────────────
+
+# A Cinemeta nyolc évadra bontja, a kiadók három sorozatra: a 2009-es 175, a
+# 2014-es 102, a Final Series 51 részes.
+FAIRY_TAIL = SeasonMap(
+    counts=((1, 48), (2, 48), (3, 54), (4, 25), (5, 51), (6, 39), (7, 12), (8, 51))
+)
+FAIRY_TAIL_SERIES = SeriesOffsets(offsets=(0, 175, 277))
+
+
+def test_season_label_means_the_nth_series():
+    """
+    A "Fairy Tail S2 - 01" a 2. sorozat első része (a 176.), nem a Cinemeta
+    szerinti 2. évad első része.
+    """
+    parsed = parse_release_title("[HorribleSubs] Fairy Tail S2 - 01 [1080p].mkv")
+
+    mapping = resolve_episode_mapping(parsed, FAIRY_TAIL, FAIRY_TAIL_SERIES)
+
+    assert mapping.covers(5, 1)
+    assert not mapping.covers(2, 1)
+
+
+def test_series_relative_number_is_not_the_show_absolute():
+    """
+    Az "S2 - 49" a 2. sorozat 49. része (a 224.), nem a sorozat 49. része,
+    ami a Cinemeta 2. évadának első epizódja lenne.
+    """
+    parsed = parse_release_title("[HorribleSubs] Fairy Tail S2 - 49 [1080p].mkv")
+
+    mapping = resolve_episode_mapping(parsed, FAIRY_TAIL, FAIRY_TAIL_SERIES)
+
+    assert mapping.covers(5, 49)
+    assert not mapping.covers(2, 1)
+
+
+def test_series_pack_covers_every_season_it_spans():
+    """A 2. sorozat 102 része a Cinemeta 5-7. évadát fedi le."""
+    parsed = parse_release_title(
+        "[HorribleSubs] Fairy Tail S2 (01-102) [1080p] (Batch)"
+    )
+
+    mapping = resolve_episode_mapping(parsed, FAIRY_TAIL, FAIRY_TAIL_SERIES)
+
+    assert mapping.covers(5, 1)
+    assert mapping.covers(7, 12)
+    assert not mapping.covers(2, 1)
+
+
+def test_label_beyond_the_series_count_stays_a_season():
+    """Három sorozat van, az "S05E01" tehát évadjelölés - és így is helyes."""
+    parsed = parse_release_title("Fairy Tail - S05E01 - King of the Dragons.mkv")
+
+    mapping = resolve_episode_mapping(parsed, FAIRY_TAIL, FAIRY_TAIL_SERIES)
+
+    assert mapping.covers(5, 1)
+
+
+def test_single_series_show_reads_the_label_as_a_season():
+    """Egy sorozatos műnél nincs mit szétválasztani: az "S2" a 2. évad."""
+    parsed = parse_release_title("[Group] Frieren S2 - 01 [1080p].mkv")
+
+    mapping = resolve_episode_mapping(parsed, FRIEREN, SeriesOffsets())
+
+    assert mapping.covers(2, 1)
+
+
+def test_multi_season_pack_covers_every_declared_season():
+    """A nyolc évadot jelölő csomag az 5. évad első részét is tartalmazza."""
+    parsed = parse_release_title(
+        "[Judas] Fairy Tail (2009-2014) (Seasons 1-8 + OVAs) [BD 1080p]"
+    )
+
+    mapping = resolve_episode_mapping(parsed, FAIRY_TAIL, FAIRY_TAIL_SERIES)
+
+    assert mapping.covers(5, 1)
+    assert mapping.covers(1, 1)
+    assert not mapping.covers(9, 1)
+
+
+def test_series_ordinal_from_the_caller_shifts_the_numbering():
+    """
+    Az évszámból felismert sorozat sorszáma kívülről jön: a "(2014) - 001" a
+    2. sorozat első része, vagyis a 176. rész.
+    """
+    parsed = parse_release_title("[Judas] Fairy Tail (2014) - 001.mkv")
+
+    mapping = resolve_episode_mapping(
+        parsed, FAIRY_TAIL, FAIRY_TAIL_SERIES, series_ordinal=2
+    )
+
+    assert mapping.covers(5, 1)
+    assert not mapping.covers(1, 1)

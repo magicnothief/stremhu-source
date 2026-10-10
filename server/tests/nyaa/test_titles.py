@@ -10,6 +10,7 @@ from app.modules.indexer_definitions.integrations.nyaa.titles import (
     matches_any,
     normalize_title,
     similarity,
+    sole_release_year,
 )
 
 
@@ -202,3 +203,19 @@ def test_foreign_title_in_the_lead_is_detected(title, known):
 )
 def test_release_is_kept_when_our_title_leads(title, known):
     assert leads_with_foreign_title(title, known) is False
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("[Judas] Fairy Tail (2014) - 001.mkv", 2014),
+        ("[Erai-raws] Fairy Tail (2018) - 15 [1080p].mkv", 2018),
+        # Évszám-tartomány nem azonosít egyetlen sorozatot.
+        ("[Judas] Fairy Tail (2009-2014) (Seasons 1-8 + OVAs)", None),
+        # Felbontás és egyéb számok nem évszámok.
+        ("[SubsPlease] Frieren - 01 (1080p) [2160p].mkv", None),
+        ("", None),
+    ],
+)
+def test_sole_release_year(name, expected):
+    assert sole_release_year(name) == expected

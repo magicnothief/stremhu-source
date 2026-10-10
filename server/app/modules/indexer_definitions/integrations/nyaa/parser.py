@@ -86,6 +86,11 @@ _SXXEXX_RE = re.compile(
 _X_FORMAT_RE = re.compile(r"\b(\d{1,2})x(\d{2,3})\b")
 
 _SEASON_RANGE_RE = re.compile(r"\bS(\d{1,2})\s*[-~+]\s*S(\d{1,2})\b", re.IGNORECASE)
+# "Seasons 1-8" nyolc évadot jelöl, nem az 1-8. epizódot. A szó nélküli
+# "S01-S08" alakot a `_SEASON_RANGE_RE` fogja.
+_SEASON_WORD_RANGE_RE = re.compile(
+    r"\bSeasons?\s*(\d{1,2})\s*(?:[-–~+]|to)\s*(\d{1,2})\b", re.IGNORECASE
+)
 _SEASON_WORD_RE = re.compile(r"\bSeasons?\s*(\d{1,2})\b", re.IGNORECASE)
 _SEASON_ORDINAL_RE = re.compile(
     r"\b(\d{1,2})\s*(?:st|nd|rd|th)\s+Season\b", re.IGNORECASE
@@ -313,6 +318,7 @@ def _clean_title(text: str) -> str:
 
     cleaned = _SXXEXX_RE.sub(" ", cleaned)
     cleaned = _SEASON_RANGE_RE.sub(" ", cleaned)
+    cleaned = _SEASON_WORD_RANGE_RE.sub(" ", cleaned)
     cleaned = _SEASON_WORD_RE.sub(" ", cleaned)
     cleaned = _SEASON_ORDINAL_RE.sub(" ", cleaned)
     cleaned = _SEASON_SHORT_RE.sub(" ", cleaned)
@@ -336,7 +342,7 @@ def _clean_title(text: str) -> str:
 
 
 def _detect_seasons(text: str) -> tuple[int, ...]:
-    season_range = _SEASON_RANGE_RE.search(text)
+    season_range = _SEASON_RANGE_RE.search(text) or _SEASON_WORD_RANGE_RE.search(text)
     if season_range:
         start, end = int(season_range.group(1)), int(season_range.group(2))
         if end >= start and end - start <= 50:
@@ -349,6 +355,11 @@ def _detect_seasons(text: str) -> tuple[int, ...]:
             return (int(match.group(1)),)
 
     return ()
+
+
+def _strip_season_ranges(text: str) -> str:
+    """Évadtartomány eltávolítása, hogy ne epizódtartománynak látsszon."""
+    return _SEASON_WORD_RANGE_RE.sub(" ", _SEASON_RANGE_RE.sub(" ", text))
 
 
 def _looks_like_year_range(start: int, end: int) -> bool:
@@ -455,9 +466,10 @@ def parse_release_title(raw_title: str) -> ParsedRelease:
         # Tartomány keresése a zárójeles blokkokban: (01-12), [001-500 + Movies].
         # A csupasz szövegben csak akkor keresünk, ha batch/complete kulcsszó is
         # van - különben a "Steins Gate 0 - 24" alakot tartománynak néznénk.
-        range_sources = list(blocks)
+        # Az évadtartományt kivesszük: a "Seasons 1-8" nem epizódtartomány.
+        range_sources = [_strip_season_ranges(block) for block in blocks]
         if has_batch or has_complete:
-            range_sources.append(core)
+            range_sources.append(_strip_season_ranges(core))
         range_start, range_end = _detect_range(range_sources)
 
         episode, episode_version = _detect_episode(core)

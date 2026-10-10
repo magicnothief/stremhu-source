@@ -152,6 +152,27 @@ def matches_any(
 _MIN_ANCHOR_TOKENS = 2
 
 
+# Évszám csak akkor azonosít sorozatot, ha szó-határok fogják közre: a
+# "[2014ABCD]" ellenőrzőösszeg nem évszám.
+_YEAR_RE = re.compile(r"(?<!\w)(19|20)\d{2}(?!\w)")
+
+
+def sole_release_year(name: str) -> int | None:
+    """
+    A kiadás nevében szereplő egyetlen évszám.
+
+    A kiadók évszámmal is jelölik, melyik sorozatról van szó
+    ("[Judas] Fairy Tail (2014) - 001"). Évszám-tartomány ("2009-2014") vagy
+    több évszám nem azonosít egyetlen sorozatot, ezért ott nem döntünk.
+    """
+    years = {int(match.group()) for match in _YEAR_RE.finditer(name or "")}
+
+    if len(years) != 1:
+        return None
+
+    return years.pop()
+
+
 def _token_span(haystack: tuple[str, ...], needle: tuple[str, ...]) -> int | None:
     """A `needle` első összefüggő előfordulásának kezdete a `haystack`-ben."""
     if not needle or len(needle) > len(haystack):

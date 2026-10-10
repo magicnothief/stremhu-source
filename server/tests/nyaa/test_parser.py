@@ -248,3 +248,25 @@ def test_pack_detection():
     assert parse_release_title("[G] Show S01E01-E12 [1080p]").is_pack is True
     assert parse_release_title("[G] Show - 05 (1080p)").is_pack is False
     assert parse_release_title("[G] Show - 05 (1080p)").is_single_episode is True
+
+
+def test_season_word_range_is_read_as_seasons():
+    """
+    A "(Seasons 1-8 + OVAs)" nyolc évadot jelöl, nem az 1-8. epizódot. Enélkül
+    a teljes sorozatot tartalmazó csomag csak az 1. évadra jelenne meg.
+    """
+    parsed = parse_release_title(
+        "[Judas] Fairy Tail (2009-2014) (Seasons 1-8 + OVAs) [BD 1080p][HEVC x265]"
+    )
+
+    assert parsed.seasons == tuple(range(1, 9))
+    assert parsed.kind is NumberingKind.SEASON_PACK
+    assert parsed.episode_start is None
+
+
+def test_single_season_word_still_works():
+    parsed = parse_release_title(
+        "[Judas] Fairy Tail (2018) (Season 1) [BD 1080p] (Batch)"
+    )
+
+    assert parsed.seasons == (1,)

@@ -189,3 +189,44 @@ def test_the_year_does_not_rescue_an_unrelated_title():
     )
 
     assert best is None
+
+
+def test_series_start_years_map_to_their_ordinals():
+    """
+    A kiadók évszámmal is jelölik, melyik sorozatról van szó. Az évet a
+    sorozat első részének bemutatójából tudjuk.
+    """
+    from app.modules.indexer_definitions.integrations.nyaa.metadata import AnimeMetadata
+    from app.modules.indexer_definitions.integrations.nyaa.numbering import (
+        SeasonMap,
+        SeriesOffsets,
+    )
+
+    meta = {
+        "videos": [
+            {"season": 1, "number": 1, "released": "2009-10-11T00:00:00.000Z"},
+            {"season": 5, "number": 1, "released": "2014-04-04T00:00:00.000Z"},
+            {"season": 8, "number": 1, "released": "2018-10-06T00:00:00.000Z"},
+        ]
+    }
+    metadata = AnimeMetadata(
+        imdb_id="tt1528406",
+        titles=("Fairy Tail",),
+        season_map=SeasonMap(
+            counts=(
+                (1, 48),
+                (2, 48),
+                (3, 54),
+                (4, 25),
+                (5, 51),
+                (6, 39),
+                (7, 12),
+                (8, 51),
+            )
+        ),
+        air_dates=AirDates.from_meta(meta),
+    )
+
+    years = metadata.series_start_years(SeriesOffsets(offsets=(0, 175, 277)))
+
+    assert years == {2009: 1, 2014: 2, 2018: 3}

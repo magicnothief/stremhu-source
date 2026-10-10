@@ -19,12 +19,14 @@ import logging
 from app.common.schemas.internal import SeriesInfo
 from app.modules.indexer_definitions.integrations.nyaa.numbering import (
     SeasonMap,
+    SeriesOffsets,
     resolve_episode_mapping,
 )
 from app.modules.indexer_definitions.integrations.nyaa.parser import (
     NumberingKind,
     parse_release_title,
 )
+from app.modules.indexer_definitions.integrations.nyaa.titles import sole_release_year
 
 logger = logging.getLogger("NyaaEpisodeMatcher")
 
@@ -41,6 +43,8 @@ _DECISIVE_KINDS = frozenset(
 )
 
 _season_maps: dict[str, SeasonMap] = {}
+_series_offsets: dict[str, SeriesOffsets] = {}
+_series_years: dict[str, dict[int, int]] = {}
 _registered = False
 
 
@@ -54,8 +58,39 @@ def known_season_map(imdb_id: str) -> SeasonMap | None:
     return _season_maps.get(imdb_id)
 
 
+def remember_series_offsets(imdb_id: str, offsets: SeriesOffsets | None) -> None:
+    """A franchise sorozat-határai, hogy az illesztő szinkron módon elérje."""
+    if imdb_id and offsets is not None and offsets.is_usable:
+        _series_offsets[imdb_id] = offsets
+
+
+def known_series_offsets(imdb_id: str) -> SeriesOffsets | None:
+    return _series_offsets.get(imdb_id)
+
+
+def remember_series_years(imdb_id: str, years: dict[int, int] | None) -> None:
+    """Sorozat-kezdő évek, hogy az évszámmal jelölt kiadások is feloldhatók legyenek."""
+    if imdb_id and years:
+        _series_years[imdb_id] = dict(years)
+
+
+def series_ordinal_for_name(imdb_id: str, name: str) -> int | None:
+    """A névben szereplő évszámból felismert sorozat sorszáma."""
+    years = _series_years.get(imdb_id)
+    if not years:
+        return None
+
+    year = sole_release_year(name)
+    if year is None:
+        return None
+
+    return years.get(year)
+
+
 def forget_season_maps() -> None:
     _season_maps.clear()
+    _series_offsets.clear()
+    _series_years.clear()
 
 
 def match_episode(imdb_id: str, name: str, series: SeriesInfo) -> bool | None:
@@ -74,7 +109,12 @@ def match_episode(imdb_id: str, name: str, series: SeriesInfo) -> bool | None:
     if parsed.kind not in _DECISIVE_KINDS:
         return None
 
-    mapping = resolve_episode_mapping(parsed, season_map)
+    mapping = resolve_episode_mapping(
+        parsed,
+        season_map,
+        _series_offsets.get(imdb_id),
+        series_ordinal=series_ordinal_for_name(imdb_id, name),
+    )
     if not mapping.confident:
         return None
 
