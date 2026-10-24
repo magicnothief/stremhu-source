@@ -75,6 +75,7 @@ from app.modules.indexer_definitions.integrations.nyaa.titles import (
     build_episode_queries,
     build_search_queries,
     leads_with_foreign_title,
+    names_another_work,
 )
 from app.modules.indexer_definitions.schemas.internal import (
     AuthError,
@@ -146,6 +147,7 @@ class NyaaIndexerDefinitionBase(BaseIndexerDefinition):
         self._metadata = MetadataResolver(
             self._settings,
             anilist_id_provider=self._anime_ids.anilist_id_for,
+            foreign_titles_provider=self._anime_ids.known_franchise_siblings,
         )
 
     # --- Alap tulajdonságok ---
@@ -339,6 +341,7 @@ class NyaaIndexerDefinitionBase(BaseIndexerDefinition):
         episode_matcher.remember_series_years(
             imdb_id, metadata.series_start_years(series_offsets)
         )
+        episode_matcher.remember_foreign_titles(imdb_id, metadata.foreign_titles)
 
         results = await self._search_all(metadata, series)
 
@@ -449,6 +452,14 @@ class NyaaIndexerDefinitionBase(BaseIndexerDefinition):
                 )
                 continue
 
+            if self._is_other_series(parsed, metadata):
+                drops["idegen sorozat"] += 1
+                self.logger.debug(
+                    "Nyaa találat kihagyva (a franchise másik sorozata): %s",
+                    result.title,
+                )
+                continue
+
             if not self._is_published_after_air(result, metadata, series):
                 drops["bemutató"] += 1
                 continue
@@ -543,6 +554,20 @@ class NyaaIndexerDefinitionBase(BaseIndexerDefinition):
         """A találat tényleg a keresett sorozathoz tartozik-e."""
         candidates = parsed.all_titles or (parsed.raw_title,)
         return best_similarity(candidates, metadata.titles) >= _TITLE_MATCH_THRESHOLD
+
+    def _is_other_series(self, parsed: ParsedRelease, metadata: AnimeMetadata) -> bool:
+        """
+        A kiadás a franchise egy másik, saját IMDb azonosítóval bíró sorozata-e.
+
+        A nyers nevet vizsgáljuk, mert a parser a címbe írt számot
+        epizódszámnak veheti: a "100 Years Quest" a feldolgozás után
+        "Years Quest"-re rövidül, és onnan már a sorozat címéhez hasonlít
+        jobban. Lásd `names_another_work`.
+        """
+        if not metadata.foreign_titles:
+            return False
+
+        return names_another_work(parsed.raw_title, metadata.foreign_titles)
 
     def _is_published_after_air(
         self,

@@ -8,6 +8,7 @@ from app.modules.indexer_definitions.integrations.nyaa.titles import (
     leads_with_foreign_title,
     main_title,
     matches_any,
+    names_another_work,
     normalize_title,
     similarity,
     sole_release_year,
@@ -219,3 +220,35 @@ def test_release_is_kept_when_our_title_leads(title, known):
 )
 def test_sole_release_year(name, expected):
     assert sole_release_year(name) == expected
+
+
+FAIRY_TAIL_SIBLINGS = ("fairy tail 100 years quest",)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "[EMBER] Fairy Tail - 100 Years Quest - 01",
+        "FAIRY.TAIL.100.YEARS.QUEST.S01E01.1080p.CR.WEB-DL",
+        "Fairy Tail 100 Years Quest - 001 - The First Guild.mkv",
+        "[Yameii] Fairy Tail 100 Years Quest - S01E25 [English Dub]",
+    ],
+)
+def test_release_naming_another_work_is_detected(name):
+    assert names_another_work(name, FAIRY_TAIL_SIBLINGS) is True
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        # A sorozat saját kiadásai.
+        "[Anime Time] Fairy Tail - 176 - King of the Dragons.mkv",
+        "[HorribleSubs] Fairy Tail S2 - 01 [1080p].mkv",
+        # Vegyes csomag: a kért epizód is benne van, a másik cím nem áll
+        # össze egybefüggően.
+        "[anime4life.] Fairy Tail Complete Series + 100 Years Quest + Movies BD 1080p",
+        "",
+    ],
+)
+def test_release_of_our_own_series_is_not_flagged(name):
+    assert names_another_work(name, FAIRY_TAIL_SIBLINGS) is False

@@ -25,6 +25,7 @@ from app.modules.indexer_definitions.integrations.nyaa.anime_ids import (
     _prequel_id,
     build_anilist_index,
     build_fallback_index,
+    build_franchise_siblings,
     build_imdb_seasons,
     build_index,
     build_series_offsets,
@@ -989,3 +990,59 @@ def test_series_offsets_ignore_season_bound_entries():
     ]
 
     assert build_series_offsets(entries) == {}
+
+
+# ──────────────────────────────────────────────
+# Franchise-on belüli másik sorozat (100 Years Quest)
+# ──────────────────────────────────────────────
+
+
+def test_franchise_siblings_find_the_other_series():
+    """
+    A "Fairy Tail: 100 Years Quest" a sorozat címével kezdődik, de saját IMDb
+    azonosítót visel: a Stremio szemszögéből másik sorozat.
+    """
+    entries = [
+        {"anilist_id": 1, "imdb_id": ["tt1528406"], "anime-planet_id": "fairy-tail"},
+        {"anilist_id": 2, "imdb_id": ["tt1528406"], "anime-planet_id": "fairy-tail-2"},
+        {
+            "anilist_id": 3,
+            "imdb_id": ["tt15414478"],
+            "anime-planet_id": "fairy-tail-100-years-quest",
+        },
+    ]
+
+    siblings = build_franchise_siblings(entries)
+
+    assert siblings["tt1528406"] == ("fairy tail 100 years quest",)
+
+
+def test_franchise_siblings_ignore_the_same_series_arcs():
+    """
+    A Demon Slayer ívei ugyanazt az IMDb azonosítót viselik, tehát ugyanaz a
+    sorozat - ezeket nem szabad idegennek venni.
+    """
+    entries = [
+        {
+            "anilist_id": 1,
+            "imdb_id": ["tt9335498"],
+            "anime-planet_id": "demon-slayer-kimetsu-no-yaiba",
+        },
+        {
+            "anilist_id": 2,
+            "imdb_id": ["tt9335498"],
+            "anime-planet_id": "demon-slayer-kimetsu-no-yaiba-swordsmith-village-arc",
+        },
+    ]
+
+    assert build_franchise_siblings(entries) == {}
+
+
+def test_franchise_siblings_need_a_name_boundary():
+    """Csak a kötőjellel folytatódó név a franchise tagja, a ragasztott nem."""
+    entries = [
+        {"anilist_id": 1, "imdb_id": ["tt1"], "anime-planet_id": "bleach"},
+        {"anilist_id": 2, "imdb_id": ["tt2"], "anime-planet_id": "bleachers"},
+    ]
+
+    assert build_franchise_siblings(entries) == {}

@@ -273,3 +273,34 @@ def test_series_ordinal_from_the_caller_shifts_the_numbering():
 
     assert mapping.covers(5, 1)
     assert not mapping.covers(1, 1)
+
+
+def test_year_wins_over_a_first_season_label():
+    """
+    A "(2018) - S01E01" a 2018-as sorozat első része: az évszám mondja meg,
+    melyik sorozatról van szó, az "S01" pedig az azon belüli első évad.
+    """
+    parsed = parse_release_title("[Judas] Fairy Tail (2018) - S01E01.mkv")
+
+    mapping = resolve_episode_mapping(
+        parsed, FAIRY_TAIL, FAIRY_TAIL_SERIES, series_ordinal=3
+    )
+
+    assert mapping.covers(8, 1)
+    assert not mapping.covers(1, 1)
+
+
+def test_a_later_season_label_is_not_overridden_by_the_year():
+    """
+    Az "s05e01" a Cinemeta 5. évadát jelöli, nem a sorozaton belüli elsőt:
+    három sorozat van, az 5-ös tehát csak évadszám lehet.
+    """
+    parsed = parse_release_title(
+        "[The_Wyandotte] Fairy Tail (2014) 176 [BD 1080p] s05e01.mkv"
+    )
+
+    mapping = resolve_episode_mapping(
+        parsed, FAIRY_TAIL, FAIRY_TAIL_SERIES, series_ordinal=2
+    )
+
+    assert mapping.covers(5, 1)

@@ -15,6 +15,7 @@ változatlan marad.
 from __future__ import annotations
 
 import logging
+import re
 
 from app.common.schemas.internal import SeriesInfo
 from app.modules.indexer_definitions.integrations.nyaa.numbering import (
@@ -24,9 +25,13 @@ from app.modules.indexer_definitions.integrations.nyaa.numbering import (
 )
 from app.modules.indexer_definitions.integrations.nyaa.parser import (
     NumberingKind,
+    ParsedRelease,
     parse_release_title,
 )
-from app.modules.indexer_definitions.integrations.nyaa.titles import sole_release_year
+from app.modules.indexer_definitions.integrations.nyaa.titles import (
+    names_another_work,
+    sole_release_year,
+)
 
 logger = logging.getLogger("NyaaEpisodeMatcher")
 
@@ -42,9 +47,19 @@ _DECISIVE_KINDS = frozenset(
     }
 )
 
+# Film és különkiadás nem a sorozat évadának epizódja.
+_NOT_EPISODE_KINDS = frozenset({NumberingKind.MOVIE, NumberingKind.SPECIAL})
+
+# A parser az "OVA - 01" alakot epizódnak veszi, mert a sorszám előbb dönt,
+# mint a különkiadás-jelölés - ezért a jelölést itt külön is megnézzük.
+# Csomagra nem alkalmazzuk: a "Season 1+2+OVA" a kért epizódot is tartalmazza.
+# Az ONA kimarad, mert egész sorozatok készülnek ebben a formában.
+_SPECIAL_MARKER_RE = re.compile(r"\b(?:OVA|OAD|Specials?)\b", re.IGNORECASE)
+
 _season_maps: dict[str, SeasonMap] = {}
 _series_offsets: dict[str, SeriesOffsets] = {}
 _series_years: dict[str, dict[int, int]] = {}
+_foreign_titles: dict[str, tuple[str, ...]] = {}
 _registered = False
 
 
@@ -87,10 +102,25 @@ def series_ordinal_for_name(imdb_id: str, name: str) -> int | None:
     return years.get(year)
 
 
+def remember_foreign_titles(imdb_id: str, titles: tuple[str, ...] | None) -> None:
+    """A franchise többi sorozatának címe, a csomagon belüli fájlokhoz."""
+    if imdb_id and titles:
+        _foreign_titles[imdb_id] = tuple(titles)
+
+
 def forget_season_maps() -> None:
     _season_maps.clear()
+    _foreign_titles.clear()
     _series_offsets.clear()
     _series_years.clear()
+
+
+def _is_not_an_episode(parsed: ParsedRelease, name: str) -> bool:
+    """Film vagy különkiadás, tehát nem a sorozat évadának epizódja."""
+    if parsed.kind in _NOT_EPISODE_KINDS:
+        return True
+
+    return not parsed.is_pack and bool(_SPECIAL_MARKER_RE.search(name))
 
 
 def match_episode(imdb_id: str, name: str, series: SeriesInfo) -> bool | None:
@@ -101,11 +131,23 @@ def match_episode(imdb_id: str, name: str, series: SeriesInfo) -> bool | None:
     False - biztosan más epizód
     None  - nem tudjuk eldönteni, döntsön a core
     """
+    # A vegyes csomag megmarad, mert a kért epizód is benne van, a benne lévő
+    # idegen sorozat fájljai viszont nem a kért epizódot adják.
+    foreign = _foreign_titles.get(imdb_id)
+    if foreign and names_another_work(name, foreign):
+        return False
+
     season_map = _season_maps.get(imdb_id)
     if season_map is None:
         return None
 
     parsed = parse_release_title(name)
+
+    # Évadot kérnek: a film és a különkiadás biztosan nem az. A core beépített
+    # logikája a csomagon belüli fájlnál ezt nem látja, ezért itt mondjuk ki.
+    if series.season >= 1 and _is_not_an_episode(parsed, name):
+        return False
+
     if parsed.kind not in _DECISIVE_KINDS:
         return None
 

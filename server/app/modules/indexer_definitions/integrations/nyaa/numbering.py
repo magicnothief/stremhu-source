@@ -365,7 +365,12 @@ def resolve_episode_mapping(
     # --- Évszámmal megjelölt sorozat ---
     # A hívó az évszámból ismerte fel, melyik sorozatról van szó
     # ("[Judas] Fairy Tail (2014) - 001" = a 2. sorozat első része).
-    if declared_season is None and series_ordinal is not None:
+    #
+    # Az "S01" jelölést is felülírja: a "(2018) - S01E01" a 2018-as sorozat
+    # első évadának első része. Ennél nagyobb évadszám viszont csak Cinemeta
+    # évad lehet (három sorozat van, "s05e01" tehát évadot jelöl), azt nem
+    # bántjuk.
+    if series_ordinal is not None and declared_season in (None, 1):
         series_relative = _resolve_series_relative(
             series_ordinal,
             episodes,

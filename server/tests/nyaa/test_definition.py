@@ -48,6 +48,15 @@ SLIME_METADATA = AnimeMetadata(
 )
 
 
+FAIRY_TAIL_METADATA = AnimeMetadata(
+    imdb_id=IMDB_ID,
+    titles=("Fairy Tail",),
+    season_map=SeasonMap(counts=((1, 48), (2, 48))),
+    kind="series",
+    foreign_titles=("fairy tail 100 years quest",),
+)
+
+
 def _torrent(
     title: str,
     torrent_id: str = "1",
@@ -526,3 +535,45 @@ def test_spin_off_in_the_alternative_title_is_dropped():
     )
 
     assert [torrent.torrent_id for torrent in torrents] == ["main"]
+
+
+def test_release_of_a_sibling_series_is_dropped():
+    """
+    A "Fairy Tail - 100 Years Quest" saját IMDb azonosítóval bíró másik
+    sorozat, a címe viszont a miénkkel kezdődik, ezért a sorrend-alapú szűrő
+    nem fogja - ahogy egy ívcímet sem szabad kiszűrnie.
+    """
+    torrents = _run(
+        [
+            _torrent("[EMBER] Fairy Tail - 100 Years Quest - 01", torrent_id="sibling"),
+            _torrent("[EMBER] Fairy Tail - 01", torrent_id="main"),
+        ],
+        metadata=FAIRY_TAIL_METADATA,
+    )
+
+    assert [torrent.torrent_id for torrent in torrents] == ["main"]
+
+
+def test_arc_titled_release_is_kept():
+    """
+    Ívcím nem idegen sorozat: a Kimetsu no Yaiba ívei ugyanazt az IMDb
+    azonosítót viselik, ezért nincs is mihez hasonlítani.
+    """
+    metadata = AnimeMetadata(
+        imdb_id=IMDB_ID,
+        titles=("Kimetsu no Yaiba",),
+        season_map=SeasonMap(counts=((1, 26),)),
+        kind="series",
+    )
+
+    torrents = _run(
+        [
+            _torrent(
+                "[SubsPlease] Kimetsu no Yaiba - Katanakaji no Sato-hen - 01",
+                torrent_id="arc",
+            )
+        ],
+        metadata=metadata,
+    )
+
+    assert [torrent.torrent_id for torrent in torrents] == ["arc"]

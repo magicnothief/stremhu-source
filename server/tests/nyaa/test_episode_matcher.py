@@ -361,3 +361,52 @@ def test_year_label_bounds_the_episode_to_its_series():
     )
 
     assert verdict is False
+
+
+def test_sibling_series_file_is_rejected_inside_a_combined_pack():
+    """
+    A vegyes csomag megmarad, mert a kért epizódot is tartalmazza - a benne
+    lévő 100 Years Quest fájl viszont saját IMDb azonosítóval bíró másik
+    sorozat, tehát nem az első évad első része.
+    """
+    episode_matcher.remember_foreign_titles(FAIRY_TAIL, ("fairy tail 100 years quest",))
+    torrent_info = _torrent_info(
+        "[anime4life.] Fairy Tail Complete Series + 100 Years Quest + Movies",
+        [
+            "Fairy.Tail.100.Years.Quest.S01E01.1080p.mkv",
+            "[Placebo] Fairy Tail - 001.mkv",
+        ],
+    )
+
+    assert _resolve(torrent_info, 1, 1, FAIRY_TAIL) == "[Placebo] Fairy Tail - 001.mkv"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Fairy Tail Phoenix Priestess Movie 01.mkv",
+        "[Anime Time] Fairy Tail - Movie 01 - Dragon Cry.mkv",
+        "[AnimeRG] Fairy Tail - OVA - 01 [480p 10bit DVD] [JRR].mkv",
+    ],
+)
+def test_movie_and_special_files_are_not_season_episodes(name):
+    """
+    Film és különkiadás nem a sorozat évadának epizódja. A csomagon belüli
+    fájlnál ezt a core beépített logikája nem látja, ezért itt mondjuk ki.
+    """
+    verdict = episode_matcher.match_episode(
+        FAIRY_TAIL, name, SeriesInfo(season=1, episode=1)
+    )
+
+    assert verdict is False
+
+
+def test_movie_file_is_left_to_the_core_for_season_zero():
+    """A 0. évad kérésénél a film/különkiadás épp a keresett tartalom lehet."""
+    verdict = episode_matcher.match_episode(
+        FAIRY_TAIL,
+        "[Anime Time] Fairy Tail - Movie 01 - Dragon Cry.mkv",
+        SeriesInfo(season=0, episode=1),
+    )
+
+    assert verdict is None

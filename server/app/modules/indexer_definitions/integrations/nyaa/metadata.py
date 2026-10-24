@@ -44,6 +44,8 @@ logger = logging.getLogger("NyaaMetadata")
 # IMDb azonosító -> AniList azonosító. Az azonosító-feloldótól kapjuk meg, hogy
 # a címeket ne cím szerinti kereséssel kelljen megtalálni.
 AnilistIdProvider: TypeAlias = Callable[[str], Awaitable[int | None]]
+# Szándékosan szinkron: a Fribb index egy szótár-lekérés, nem hálózat.
+ForeignTitlesProvider: TypeAlias = Callable[[str], tuple[str, ...]]
 
 _MAX_TITLES = 6
 
@@ -180,6 +182,9 @@ class AnimeMetadata:
     year: int | None = None
     air_dates: AirDates = field(default_factory=AirDates)
 
+    foreign_titles: tuple[str, ...] = ()
+    """A franchise többi, saját IMDb azonosítóval bíró sorozatának címe."""
+
     def series_start_years(self, series_offsets: SeriesOffsets) -> dict[int, int]:
         """
         Sorozat-kezdő év -> hányadik sorozat.
@@ -252,10 +257,12 @@ class MetadataResolver:
         settings: NyaaSettings,
         client: httpx.AsyncClient | None = None,
         anilist_id_provider: AnilistIdProvider | None = None,
+        foreign_titles_provider: ForeignTitlesProvider | None = None,
     ):
         self._settings = settings
         self._client = client
         self._anilist_id_provider = anilist_id_provider
+        self._foreign_titles_provider = foreign_titles_provider
         self._owns_client = client is None
         self._cache: dict[str, tuple[float, AnimeMetadata]] = {}
         self._locks: dict[str, asyncio.Lock] = {}
@@ -354,7 +361,19 @@ class MetadataResolver:
             kind=kind,
             year=year,
             air_dates=air_dates,
+            foreign_titles=self._foreign_titles(imdb_id),
         )
+
+    def _foreign_titles(self, imdb_id: str) -> tuple[str, ...]:
+        """A franchise többi sorozatának címe, ha fel tudjuk oldani."""
+        if self._foreign_titles_provider is None:
+            return ()
+
+        try:
+            return self._foreign_titles_provider(imdb_id)
+        except Exception:
+            logger.exception("Nem sikerült a franchise többi sorozatát feloldani.")
+            return ()
 
     async def _fetch_cinemeta(self, imdb_id: str) -> dict[str, Any] | None:
         client = await self._get_client()

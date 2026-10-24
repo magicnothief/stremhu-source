@@ -109,6 +109,10 @@ _YEAR_TOLERANCE = 1
 # indexben. Csak végső esetben alapbejegyzés - lásd `anilist_id_for`.
 _SPECIALS_SEASON = 0
 
+# Egy franchise-on belül ennyi idegen címmel hasonlítunk: a hasonlítás
+# lineáris, és ennél több cím már nem dönt el több esetet.
+_MAX_SIBLING_TITLES = 12
+
 
 @dataclass(frozen=True)
 class AnimeMapping:
@@ -372,6 +376,60 @@ def build_unmapped_index(
     return index
 
 
+def build_franchise_siblings(
+    entries: list[dict[str, Any]],
+) -> dict[str, tuple[str, ...]]:
+    """
+    IMDb azonosító -> a franchise többi, saját azonosítóval bíró sorozatának címe.
+
+    A spin-off a sorozat címével kezdődik ("Fairy Tail: 100 Years Quest"), ezért
+    a cím-hasonlóság elfogadja, és a sorrend sem segít: a saját címünk vezet,
+    ugyanúgy, mint egy ívcímnél ("Kimetsu no Yaiba: Katanakaji no Sato-hen").
+    A kettő között egyedül az azonosító tesz különbséget - a 100 Years Quest
+    saját IMDb azonosítót visel, a Kimetsu ívei viszont a sorozatét.
+
+    A címeket az anime-planet "slug"-okból vesszük: a tömör adathalmazban más
+    cím nincs, a "fairy-tail-100-years-quest" viszont szóközökkel éppen a
+    keresett cím.
+    """
+    owners: dict[str, str] = {}
+
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+
+        slug = entry.get("anime-planet_id")
+        imdb_id = _first_imdb_id(entry.get("imdb_id"))
+
+        if not isinstance(slug, str) or not slug or not imdb_id:
+            continue
+
+        owners.setdefault(slug, imdb_id)
+
+    siblings: dict[str, set[str]] = {}
+    slugs = sorted(owners)
+
+    for index, slug in enumerate(slugs):
+        # Rendezett listában a kötőjeles folytatások közvetlenül a rövidebb
+        # név után, egy tömbben állnak, ezért az első nem illeszkedőnél
+        # megállhatunk.
+        prefix = f"{slug}-"
+
+        for candidate in slugs[index + 1 :]:
+            if not candidate.startswith(prefix):
+                break
+
+            if owners[candidate] == owners[slug]:
+                continue
+
+            siblings.setdefault(owners[slug], set()).add(candidate.replace("-", " "))
+
+    return {
+        imdb_id: tuple(sorted(titles)[:_MAX_SIBLING_TITLES])
+        for imdb_id, titles in siblings.items()
+    }
+
+
 def build_series_offsets(entries: list[dict[str, Any]]) -> dict[str, tuple[int, ...]]:
     """
     IMDb azonosító -> az alá tartozó sorozatok kezdő eltolásai.
@@ -583,6 +641,7 @@ class AnimeIdResolver:
         self._unmapped_index: dict[tuple[str, str], UnmappedEntry] = {}
         self._imdb_seasons: dict[str, tuple[int | None, int]] = {}
         self._series_offsets: dict[str, tuple[int, ...]] = {}
+        self._franchise_siblings: dict[str, tuple[str, ...]] = {}
         self._lock = asyncio.Lock()
         self._client = client
         self._season_map_provider = season_map_provider
@@ -610,6 +669,7 @@ class AnimeIdResolver:
             self._fallback_index = build_fallback_index(entries or [])
             self._anilist_index = build_anilist_index(entries or [])
             self._series_offsets = build_series_offsets(entries or [])
+            self._franchise_siblings = build_franchise_siblings(entries or [])
             self._unmapped_index = build_unmapped_index(entries or [])
             self._imdb_seasons = build_imdb_seasons(entries or [])
 
@@ -708,6 +768,15 @@ class AnimeIdResolver:
         # Csak különkiadás tartozik az azonosítóhoz (önálló film vagy OVA saját
         # IMDb azonosítóval): ilyenkor maga a különkiadás a keresett tétel.
         return seasons.get(_SPECIALS_SEASON)
+
+    def known_franchise_siblings(self, imdb_id: str) -> tuple[str, ...]:
+        """
+        A franchise többi sorozatának címe a már betöltött indexből.
+
+        A `known_series_offsets`-hez hasonlóan nem tölt be indexet: a keresési
+        útvonalon a metaadat feloldása ezt amúgy is megteszi.
+        """
+        return self._franchise_siblings.get(imdb_id, ())
 
     def known_series_offsets(self, imdb_id: str) -> SeriesOffsets:
         """

@@ -185,6 +185,30 @@ def _token_span(haystack: tuple[str, ...], needle: tuple[str, ...]) -> int | Non
     return None
 
 
+def names_another_work(name: str, foreign_titles: tuple[str, ...]) -> bool:
+    """
+    Igaz, ha a név egy másik mű teljes címét tartalmazza összefüggően.
+
+    Hasonlóság itt nem elég: a parser a "100"-at epizódszámnak veszi, és a
+    maradék "Fairy Tail Years Quest" a sorozat címéhez hasonlít jobban
+    (0,930), mint a spin-offéhoz (0,900). A teljes cím összefüggő
+    előfordulása viszont egyértelmű.
+
+    A vegyes csomagban ("Fairy Tail Complete Series + 100 Years Quest") a
+    másik cím nem áll össze egybefüggően, ezért az ilyen csomag megmarad - és
+    ez a helyes: a kért epizód tényleg benne van.
+    """
+    tokens = title_tokens(name)
+    if not tokens:
+        return False
+
+    return any(
+        _token_span(tokens, title_tokens(foreign)) is not None
+        for foreign in foreign_titles
+        if foreign
+    )
+
+
 def leads_with_foreign_title(title: str, known: tuple[str, ...]) -> bool:
     """
     Igaz, ha a kiadás címét egy másik mű címe vezeti be.
