@@ -29,7 +29,7 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 from aiolimiter import AsyncLimiter
-from selectolax.parser import HTMLParser
+from selectolax.lexbor import LexborHTMLParser
 
 from app.common.external_ids import (
     register_external_id_resolver,
@@ -631,7 +631,7 @@ class NyaaIndexerDefinitionBase(BaseIndexerDefinition):
 
         response.raise_for_status()
 
-        tree = HTMLParser(response.text)
+        tree = LexborHTMLParser(response.text)
 
         title_node = tree.css_first("h3.panel-title")
         title = title_node.text(strip=True) if title_node else ""
