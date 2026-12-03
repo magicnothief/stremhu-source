@@ -4,6 +4,7 @@ from enum import Enum
 class ContentType(str, Enum):
     MOVIE = "movie"
     SERIES = "series"
+    ANIME = "anime"
     CHANNEL = "channel"
     TV = "tv"
 
@@ -39,8 +40,10 @@ class ManifestConfigType(str, Enum):
 class StreamIdType(str, Enum):
     TORRENT = "torrent"
     IMDB = "imdb"
+    EXTERNAL = "external"
 
 
 class MediaType(str, Enum):
     MOVIE = "movie"
     SERIES = "series"
+    ANIME = "anime"

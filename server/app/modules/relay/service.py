@@ -64,7 +64,15 @@ class RelayService:
                 "alert_mask": alert_mask,
                 "listen_interfaces": f"0.0.0.0:{config.libtorrent_port},[::]:{config.libtorrent_port}",
                 "connections_limit": 300,
-                "enable_dht": False,
+                # A nyilvános (pl. Nyaa) torrenteknél a DHT a trackereken túli
+                # peereket is megtalálja. A privát torrentekre (nCore és társai)
+                # a libtorrent a DHT-t magától nem használja, mert a .torrent
+                # private jelzője ezt tiltja.
+                "enable_dht": True,
+                "dht_bootstrap_nodes": (
+                    "dht.libtorrent.org:25401,router.bittorrent.com:6881,"
+                    "router.utorrent.com:6881,dht.transmissionbt.com:6881"
+                ),
                 "enable_lsd": False,
                 "auto_sequential": False,
                 "piece_extent_affinity": True,
@@ -307,6 +315,24 @@ class RelayService:
             return None
 
         return RelayTorrent.from_libtorrent_handle(torrent_handle)
+
+    def warm_file(
+        self,
+        info_hash: str,
+        file_index: int,
+        head_bytes: int,
+        tail_bytes: int,
+    ) -> bool:
+        """A fájl elejének és végének előtöltése. Lásd `Torrent.warm_file`."""
+        torrent = self._torrents.get(self._parse_info_hash(info_hash))
+        if torrent is None:
+            return False
+
+        return torrent.warm_file(file_index, head_bytes, tail_bytes)
+
+    def has_active_streams(self, info_hash: str) -> bool:
+        torrent = self._torrents.get(self._parse_info_hash(info_hash))
+        return torrent is not None and torrent.has_active_streams
 
     def get_torrent_or_raise(
         self,

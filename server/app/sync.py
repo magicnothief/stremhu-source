@@ -14,6 +14,11 @@ from app.modules.roles.dependencies import create_roles_service
 def sync_database_and_settings(app: FastAPI) -> None:
     try:
         with db_session() as db:
+            # 0. Indexer definíciók betöltése. A felderítés itt fut le, így a
+            # providerek még a szinkronizálás előtt regisztrálhatnak saját
+            # preferenciát és attribútumot (pl. anime kiadói badge).
+            indexer_definitions_service = get_indexer_definitions_service()
+
             # 1. Szerepkörök szinkronizálása (elsőként, mert a felhasználók hivatkoznak rájuk)
             roles_service = create_roles_service(db)
             roles_service.sync_to_db()
@@ -27,7 +32,6 @@ def sync_database_and_settings(app: FastAPI) -> None:
             media_attributes_service.sync_to_db()
 
             # 4. Indexer definíciók szinkronizálása
-            indexer_definitions_service = get_indexer_definitions_service()
             indexer_definitions_service.sync_to_db(db)
 
             # 5. Libtorrent beállítások szinkronizálása a SettingsService és a RelayService között
