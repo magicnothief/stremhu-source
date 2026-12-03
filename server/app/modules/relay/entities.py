@@ -22,6 +22,10 @@ from app.common.constants import (
 from app.common.logger import logger
 from app.common.torrent_info import TorrentFileInfo, TorrentInfo
 
+# Az előtöltött darabok határideje. A futó stream darabjai (0, ill. 2000 ms-tól)
+# ennél sürgősebbek, így az előtöltés nem lassítja a lejátszást.
+WARM_PIECE_DEADLINE_MS = 5000
+
 
 class Torrent:
     def __init__(
@@ -57,6 +61,10 @@ class Torrent:
         self._max_connections = self.service._torrent_connections_limit
 
         self._active_deadlines: dict[int, int] = {}
+
+        # Előtöltött darabok: stream nélkül is letöltjük őket, hogy a
+        # lejátszás indulásakor már a lemezen legyenek. Lásd `warm_file`.
+        self.warm_pieces: set[int] = set()
 
         self.files: dict[int, File] = {}
 
@@ -120,9 +128,51 @@ class Torrent:
         self._default_piece_priority = priority
         self.service.trigger_priority_update(self.info_hash)
 
+    def warm_file(self, file_index: int, head_bytes: int, tail_bytes: int) -> bool:
+        """
+        A fájl eleje és vége előtöltésre jelölve.
+
+        Lejátszáskor a lejátszó először a fájl elejét, majd a végét (MKV index)
+        olvassa, és mindkettő egy teljes darabra vár. Lassú seederekről ez
+        darabonként 5-15 másodperc; előre letöltve a lejátszás azonnal indul.
+        """
+        file = self.files.get(file_index)
+        if file is None or file.size <= 0:
+            return False
+
+        def pieces(start_byte: int, end_byte: int) -> range:
+            first = (file.offset + max(start_byte, 0)) // self.piece_size
+            last = (file.offset + min(end_byte, file.size - 1)) // self.piece_size
+            return range(first, last + 1)
+
+        targets = {
+            *pieces(0, head_bytes - 1),
+            *pieces(file.size - tail_bytes, file.size - 1),
+        }
+        self.warm_pieces.update(
+            piece for piece in targets if not self.torrent_handle.have_piece(piece)
+        )
+        self.service.trigger_priority_update(self.info_hash)
+        return True
+
+    def _warm_deadlines(self, target_deadlines: dict[int, int]) -> None:
+        # A már meglévő darabokat kivesszük; a maradék a valódi streamek
+        # mögé sorol, hogy egy futó lejátszástól ne vegyen el sávszélességet.
+        done = {
+            piece
+            for piece in list(self.warm_pieces)
+            if self.torrent_handle.have_piece(piece)
+        }
+        self.warm_pieces.difference_update(done)
+
+        for piece_index in list(self.warm_pieces):
+            target_deadlines[piece_index] = WARM_PIECE_DEADLINE_MS
+
     def get_deadlines(self) -> dict[int, int]:
 
         target_deadlines: dict[int, int] = {}
+
+        self._warm_deadlines(target_deadlines)
 
         for file in self.files.values():
             if not file.has_active_streams:

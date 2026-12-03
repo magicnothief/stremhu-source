@@ -6,6 +6,7 @@ from app.modules.network.background_tasks import (
     run_network_ip_sync,
 )
 from app.modules.pairings.background_tasks import run_expired_pairings_cleanup
+from app.modules.stream.preload import run_preload_cleanup
 from app.modules.torrent_files.background_tasks import (
     run_torrent_files_retention_cleanup,
 )
@@ -62,6 +63,15 @@ def setup_scheduler() -> AsyncIOScheduler:
         hour=5,
         minute=0,
         id="ssl_certificate_check",
+        replace_existing=True,
+    )
+
+    # El nem indított előtöltések törlése (5 percenként)
+    scheduler.add_job(
+        run_preload_cleanup,
+        trigger="interval",
+        minutes=5,
+        id="preload_cleanup",
         replace_existing=True,
     )
 

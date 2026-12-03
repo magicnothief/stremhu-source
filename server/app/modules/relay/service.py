@@ -277,6 +277,24 @@ class RelayService:
 
         return RelayTorrent.from_libtorrent_handle(torrent_handle)
 
+    def warm_file(
+        self,
+        info_hash: str,
+        file_index: int,
+        head_bytes: int,
+        tail_bytes: int,
+    ) -> bool:
+        """A fájl elejének és végének előtöltése. Lásd `Torrent.warm_file`."""
+        torrent = self._torrents.get(self._parse_info_hash(info_hash))
+        if torrent is None:
+            return False
+
+        return torrent.warm_file(file_index, head_bytes, tail_bytes)
+
+    def has_active_streams(self, info_hash: str) -> bool:
+        torrent = self._torrents.get(self._parse_info_hash(info_hash))
+        return torrent is not None and torrent.has_active_streams
+
     def get_torrent_or_raise(
         self,
         info_hash: str,

@@ -8,6 +8,7 @@ from app.common.external_ids import (
 )
 from app.config import NodeEnv, config
 from app.modules.settings.service import SettingsService
+from app.modules.stream.preload import schedule_preload
 from app.modules.stremio.constants import (
     ADDON_APP_PREFIX_ID,
     SEARCH_ID,
@@ -139,6 +140,10 @@ class StremioService:
             imdb_id=imdb_id,
             series=series_info,
         )
+
+        # A lista elején álló Nyaa források két fájlvégének háttérbeli
+        # letöltése, hogy a kiválasztott stream azonnal induljon.
+        schedule_preload(torrent_streams)
 
         stremio_streams = [
             StremioStream.from_imdb_torrent_stream(torrent_stream=torrent_stream)
