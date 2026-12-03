@@ -32,7 +32,15 @@ class RelayService:
                 "alert_mask": alert_mask,
                 "listen_interfaces": f"0.0.0.0:{config.libtorrent_port},[::]:{config.libtorrent_port}",
                 "connections_limit": 300,
-                "enable_dht": False,
+                # A nyilvános (pl. Nyaa) torrenteknél a DHT a trackereken túli
+                # peereket is megtalálja. A privát torrentekre (nCore és társai)
+                # a libtorrent a DHT-t magától nem használja, mert a .torrent
+                # private jelzője ezt tiltja.
+                "enable_dht": True,
+                "dht_bootstrap_nodes": (
+                    "dht.libtorrent.org:25401,router.bittorrent.com:6881,"
+                    "router.utorrent.com:6881,dht.transmissionbt.com:6881"
+                ),
                 "enable_lsd": False,
                 "auto_sequential": False,
                 "piece_extent_affinity": True,
